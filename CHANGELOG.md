@@ -7,6 +7,29 @@ testing phase, and their history lives in the commit log.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-11-29
+
+### Fixed
+
+- **Brave returned nothing.** Every result was dropped: the anchor href is a click
+  token (`/go/v1#<token>`) with no destination, and Brave now renders the scheme of
+  the `<cite>` breadcrumb in its own node, so the joined text arrived as
+  `https:// bbc.com › news › world` and failed the domain check. The breadcrumb is
+  rebuilt again and the URL comes back with `url_source: cite`.
+- **Breadcrumb paths are percent-encoded.** Brave uses the page title as the last
+  breadcrumb segment (`› how to set zfs scrub as a cron job`), so the rebuilt URL
+  carried raw spaces, which no client accepts as a URL.
+- **Bing search URL is bare again.** `setlang` and `count` turned the request into
+  an external query that Bing answers with a session-bound `rdr` redirect, and the
+  SERP could fall back to unrelated results (a query containing "top" returned
+  pages about a transport card). The URL now has the shape Bing's own address bar
+  produces, with the query encoded by `quote_plus`.
+
+### Changed
+
+- `tests/test_serp_urls.py`: the Brave parser test covers the current markup (the
+  scheme in its own node) and the breadcrumb whitespace encoding.
+
 ## [1.3.0] - 2026-11-19
 
 ### Added

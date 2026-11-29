@@ -17,6 +17,7 @@ from urllib.parse import quote
 from app.browser import redirect_target_from_body
 from app.serp import (
     _apply_redirect_resolution,
+    _build_bing_url,
     _cite_url,
     _dedupe_key,
     _parse_bing,
@@ -68,6 +69,20 @@ class CiteTest(unittest.TestCase):
         self.assertEqual(_cite_url("h\u00e1 8 meses"), "")
         self.assertEqual(_cite_url("3 coment\u00e1rios  \u00b7  h\u00e1 1 ano"), "")
         self.assertEqual(_cite_url(""), "")
+
+    def test_scheme_in_its_own_node(self):
+        """Brave renders ``https://`` apart from the host; the joined text has a
+        space after the scheme."""
+        self.assertEqual(
+            _cite_url("https:// bbc.com \u203a news \u203a world"),
+            "https://bbc.com/news/world",
+        )
+
+    def test_whitespace_in_the_path_is_encoded(self):
+        self.assertEqual(
+            _cite_url("https://reddit.com \u203a r/proxmox \u203a how to set zfs scrub"),
+            "https://reddit.com/r/proxmox/how%20to%20set%20zfs%20scrub",
+        )
 
 
 class UnwrapTest(unittest.TestCase):
@@ -166,6 +181,14 @@ class GoogleParserTest(unittest.TestCase):
         self.assertNotIn("resolve", results[1])
 
 
+class BingUrlTest(unittest.TestCase):
+    def test_bare_url_with_plus_encoding(self):
+        self.assertEqual(
+            _build_bing_url("site:forum.proxmox.com D4-320", "pt-BR", 10),
+            "https://www.bing.com/search?q=site%3Aforum.proxmox.com+D4-320",
+        )
+
+
 class BingParserTest(unittest.TestCase):
     def test_decodes_ck_a_target(self):
         target = "https://www.python.org/downloads/"
@@ -208,6 +231,26 @@ class BraveParserTest(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["url"], "https://forum.jellyfin.org/t-trickplay")
         self.assertEqual(results[0]["url_source"], "cite")
+
+    def test_current_markup_splits_the_scheme_from_the_host(self):
+        """Brave renders ``https://`` in its own node: the joined cite text is
+        "https:// bbc.com › news › world", and the space after the scheme used
+        to make the breadcrumb unusable (every result dropped)."""
+        html = """
+        <div class="snippet svelte-jmfu5f" data-type="web">
+          <div class="result-body"><a class="svelte-14r20fy l1" href="/go/v1#AcEhDilTs">
+            <div class="url-wrapper"><cite class="snippet-url">https://<span class="text-ellipsis">bbc.com &#8250; news &#8250; world</span></cite></div>
+            <div class="title search-snippet-title">World | Latest News &amp; Updates | BBC News</div>
+          </a>
+          <div class="generic-snippet"><div class="content">Headline text.</div></div>
+          </div>
+        </div>
+        """
+        results = _parse_brave(html, "en")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["url"], "https://bbc.com/news/world")
+        self.assertEqual(results[0]["url_source"], "cite")
+        self.assertEqual(results[0]["title"], "World | Latest News & Updates | BBC News")
 
 
 class DedupeKeyTest(unittest.TestCase):

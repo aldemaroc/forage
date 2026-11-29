@@ -135,6 +135,10 @@ def _cite_url(cite_text: str) -> str:
     text = (cite_text or "").strip()
     if not text:
         return ""
+    # Engines put the scheme in its own node (``<cite>https://<span>bbc.com
+    # › news</span></cite>``), so the joined text arrives as "https:// bbc.com"
+    # and the domain check below would reject it.
+    text = re.sub(r"\b(https?)://\s+", r"\1://", text)
     parts = [part.strip() for part in _BREADCRUMB_SPLIT.split(text) if part.strip()]
     if not parts or not _DOMAIN_START.match(parts[0]):
         return ""
@@ -144,7 +148,14 @@ def _cite_url(cite_text: str) -> str:
     tail = parts[1:]
     while tail and tail[-1].endswith(_TRUNCATION_MARKS):
         tail.pop()
-    return head.rstrip("/") + ("/" + "/".join(tail) if tail else "")
+    if not tail:
+        return head.rstrip("/")
+    # A breadcrumb is human text: Brave uses the page title as the last segment
+    # ("› how to set zfs scrub as a cron job"), so the rebuilt path carries
+    # spaces. Percent-encode them, otherwise the URL is not RFC 3986 valid and
+    # clients refuse or mangle it.
+    path = re.sub(r"\s+", "%20", "/".join(tail))
+    return head.rstrip("/") + "/" + path
 
 
 def _absolutize(href: str) -> str:
