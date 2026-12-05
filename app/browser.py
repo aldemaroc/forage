@@ -221,7 +221,13 @@ def _parse_readability(raw: Optional[str]) -> Optional[dict]:
 
 
 def _is_dead_browser(exc: BaseException) -> bool:
-    """True when the scrapling browser died (session must be recreated)."""
+    """True when the error *might* mean the browser is gone.
+
+    Playwright reports a closed page, a closed context and a dead browser with
+    the same sentence ("Target page, context or browser has been closed"), so
+    this only says "go check": the caller must confirm against the session
+    itself before tearing anything down.
+    """
     msg = str(exc).lower()
     return (
         "has been closed" in msg
@@ -229,6 +235,33 @@ def _is_dead_browser(exc: BaseException) -> bool:
         or "browser has been closed" in msg
         or "is closed" in msg
     )
+
+
+def _session_is_alive(session: Any) -> bool:
+    """Whether the scrapling session (browser + context) still works.
+
+    Guesswork here is destructive: closing a live session kills the pages every
+    other in-flight render is using. So anything short of a positive "it is
+    gone" is treated as alive, and only a closed context/browser (or scrapling's
+    own ``_is_alive`` flag) counts as dead.
+    """
+    if session is None:
+        return False
+    try:
+        if getattr(session, "_is_alive", True) is False:
+            return False
+        browser = getattr(session, "browser", None)
+        if browser is not None:
+            connected = getattr(browser, "is_connected", None)
+            if callable(connected):
+                return bool(connected())
+        context = getattr(session, "context", None)
+        if context is not None:
+            # A closed context raises on any page access.
+            context.pages  # noqa: B018 (liveness probe)
+    except Exception:  # noqa: BLE001
+        return False
+    return True
 
 
 class RenderTimeout(RuntimeError):
@@ -676,7 +709,8 @@ class BrowserPool:
                     pass
             self._semaphore.release()
 
-    async def _restart_scrapling_session(self, reason: str = "browser death") -> None:
+    async def _restart_scrapling_session(self, reason: str = "browser death",
+                                         expected: Optional[Any] = None) -> None:
         """Recreate the scrapling session after its browser died.
 
         Under heavy load the StealthyFetcher's internal browser can be closed
@@ -684,8 +718,17 @@ class BrowserPool:
         with "Target page, context or browser has been closed". Recreate the
         session once (serialized) so the pool heals itself.
 
+        ``expected`` guards the race between two renders that both saw the same
+        death: the first one rebuilds the session, and the second finds a
+        different (already fresh) session in place and leaves it alone instead
+        of killing it under the first one's feet.
         """
         async with self._session_lock:
+            if expected is not None and self._scrapling_session is not expected:
+                logger.info(
+                    "Scrapling session already replaced by another render (%s)", reason
+                )
+                return
             if self._scrapling_session is not None:
                 sessions = await asyncio.to_thread(
                     proctree.tree_sessions, self._scrapling_sessions
@@ -806,12 +849,13 @@ class BrowserPool:
             except Exception:  # noqa: BLE001 (guards are best-effort)
                 pass
 
-        async def _fetch() -> Any:
+        async def _fetch(target: Any = None) -> Any:
+            active = session if target is None else target
             kwargs: Dict[str, Any] = {}
             if guards:
                 kwargs["page_setup"] = _page_setup
             return await asyncio.wait_for(
-                session.fetch(
+                active.fetch(
                     url,
                     timeout=timeout * 1000,
                     wait_selector=wait_selector,
@@ -839,17 +883,34 @@ class BrowserPool:
         except Exception as exc:  # noqa: BLE001
             if not _is_dead_browser(exc):
                 raise
-            # The session's browser died (heavy load). Recreate it and retry
-            # once instead of failing the request.
-            if solver:
-                await self._reset_solver_session("browser died")
-                session = await self._get_solver_session()
+            # "Target page, context or browser has been closed" covers three
+            # very different events. Confirm against the session before acting:
+            # tearing down a live session kills every other render's page.
+            alive = _session_is_alive(session)
+            logger.warning(
+                "%s render of %s failed (%s); session alive=%s, %d render(s) in flight",
+                label,
+                url,
+                str(exc).split("\n")[0][:160],
+                alive,
+                self._inflight,
+            )
+            if alive:
+                # One page died, the session did not. Retry without touching it.
+                resp = await _fetch()
             else:
-                await self._restart_scrapling_session("browser died")
-                session = self._scrapling_session
-            if session is None:
-                raise
-            resp = await _fetch()
+                if solver:
+                    await self._reset_solver_session("browser died")
+                    current = await self._get_solver_session()
+                else:
+                    await self._restart_scrapling_session("browser died", expected=session)
+                    current = self._scrapling_session
+                if current is None:
+                    raise
+                # Retry on whatever the pool holds now: a sibling may have
+                # replaced the dead session while this render was failing.
+                resp = await _fetch(current)
+
         if not solver:
             self._scrapling_renders += 1
         return resp
@@ -983,7 +1044,10 @@ class BrowserPool:
                 return  # renders are queued; their idle tail reschedules us
             try:
                 if self._inflight or self._idle_close_at > time.monotonic():
-                    continue
+                    # A render is running, or one just finished and pushed the
+                    # deadline back. That render's own finally reschedules us;
+                    # looping here would spin on the semaphore.
+                    return
                 await self._close_idle_session()
                 return
             finally:
