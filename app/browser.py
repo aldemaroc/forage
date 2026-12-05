@@ -26,6 +26,9 @@ from typing import Any, Deque, Dict, List, Optional, Tuple, Union
 logger = logging.getLogger(__name__)
 
 # Chrome desktop UA for the browser context (a bot UA would be a giveaway).
+# The version is a placeholder: BrowserPool.start() rewrites it to the build the
+# engine actually drives (detect_browser_version), because a frozen version
+# contradicts the TLS/JS behaviour of the running binary.
 DEFAULT_BROWSER_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -38,6 +41,87 @@ window.chrome = window.chrome || { runtime: {} };
 Object.defineProperty(navigator, 'languages', {get: () => ['pt-BR', 'pt', 'en-US', 'en']});
 Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
 """
+
+
+def client_hint_headers(user_agent: str) -> Dict[str, str]:
+    """``sec-ch-ua*`` headers that agree with the configured user agent.
+
+    Chromium sends these on its own, but from its *real* build: running a
+    Chromium 156 binary behind a Chrome/131 user agent produced
+    ``"Chromium";v="156"`` with no ``Google Chrome`` brand at all, which
+    contradicts the UA header on the very first request. Returns an empty dict
+    when the UA carries no Chrome major version (nothing sensible to claim).
+    """
+    major_match = re.search(r"Chrome/(\d+)", user_agent or "")
+    if not major_match:
+        return {}
+    major = major_match.group(1)
+    platform = '"Linux"'
+    if "Windows" in (user_agent or ""):
+        platform = '"Windows"'
+    elif "Macintosh" in (user_agent or "") or "Mac OS X" in (user_agent or ""):
+        platform = '"macOS"'
+    return {
+        "sec-ch-ua": (
+            f'"Google Chrome";v="{major}", "Chromium";v="{major}", "Not:A-Brand";v="8"'
+        ),
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": platform,
+    }
+
+
+def _driver_browser_version(package: str) -> Optional[str]:
+    """Chrome version the given Playwright driver will actually launch.
+
+    Playwright ships a ``browsers.json`` manifest per driver revision; the
+    ``browserVersion`` field is the exact build the driver launches, which is
+    the only version worth claiming in a UA.
+    """
+    try:
+        import importlib.util
+
+        spec = importlib.util.find_spec(package)
+        if spec is None or not spec.origin:
+            return None
+        manifest = (
+            pathlib.Path(spec.origin).parent / "driver" / "package" / "browsers.json"
+        )
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        for entry in data.get("browsers", []):
+            if entry.get("name") == "chromium" and entry.get("browserVersion"):
+                return str(entry["browserVersion"])
+    except (OSError, ValueError, ImportError):
+        return None
+    return None
+
+
+def detect_browser_version(engine: str) -> Optional[str]:
+    """Full Chrome version the configured engine is about to drive.
+
+    scrapling drives patchright when it is installed; the other engines launch
+    Playwright's own Chromium. The two drivers can pin different builds (156 vs
+    159 here), so the order follows the engine instead of guessing.
+    """
+    packages = ("patchright", "playwright")
+    if engine not in ("scrapling", "patchright"):
+        packages = ("playwright", "patchright")
+    for package in packages:
+        version = _driver_browser_version(package)
+        if version:
+            return version
+    return None
+
+
+def align_user_agent(user_agent: str, version: Optional[str]) -> str:
+    """Rewrite the Chrome version in ``user_agent`` to the real one.
+
+    A UA without a Chrome token (an operator-set custom UA) is returned as-is:
+    whoever configured it keeps full control.
+    """
+    if not version or not user_agent or not re.search(r"Chrome/[\d.]+", user_agent):
+        return user_agent
+    return re.sub(r"Chrome/[\d.]+", f"Chrome/{version}", user_agent, count=1)
+
 
 # Titles that indicate an anti-bot challenge page (Cloudflare Turnstile etc.).
 # Used to wait for non-interactive challenges to auto-resolve after load.
@@ -179,6 +263,9 @@ class BrowserPool:
         # Explicit browser UA wins; otherwise fall back to a real Chrome UA
         # (a bot UA would be a giveaway against anti-bot systems).
         self.user_agent = user_agent or DEFAULT_BROWSER_UA
+        # Full Chrome version of the binary this pool will drive. Resolved in
+        # start(); the UA and the sec-ch-ua headers are aligned to it there.
+        self.browser_version: Optional[str] = None
         # A long-lived scrapling session degrades silently (see
         # _recycle_scrapling_session), so it is recycled on a budget and every
         # fetch runs under a hard wall-clock cap.
@@ -215,6 +302,16 @@ class BrowserPool:
         if self.max_instances < 1:
             logger.warning("Browser disabled (max_instances=0)")
             return
+        if self.engine in ("playwright", "patchright", "scrapling"):
+            # Claim the version that will actually run, not a frozen one: the
+            # TLS/JS surface of the binary is the ground truth detectors read.
+            self.browser_version = detect_browser_version(self.engine)
+            self.user_agent = align_user_agent(self.user_agent, self.browser_version)
+            logger.info(
+                "Browser UA aligned to Chromium %s: %s",
+                self.browser_version or "unknown",
+                self.user_agent,
+            )
         if self.engine == "scrapling":
             # Lazy on purpose: a browser that is up at boot costs ~450 MB of
             # Chromium + driver with nothing to render, and every uvicorn worker
@@ -569,6 +666,7 @@ class BrowserPool:
         (crash / idle / resource pressure); every subsequent fetch then fails
         with "Target page, context or browser has been closed". Recreate the
         session once (serialized) so the pool heals itself.
+
         """
         async with self._session_lock:
             if self._scrapling_session is not None:
@@ -597,6 +695,7 @@ class BrowserPool:
                 max_pages=max(1, self.max_instances),
                 solve_cloudflare=self.solve_cloudflare,
                 useragent=self.user_agent,
+                extra_headers=client_hint_headers(self.user_agent),
             )
             try:
                 session = self._scrapling_session
@@ -676,7 +775,6 @@ class BrowserPool:
         enforced here and a wedged session is replaced.
         """
         cap = max(1, timeout) + max(0, self.render_timeout_grace)
-
         async def _fetch() -> Any:
             return await asyncio.wait_for(
                 session.fetch(
@@ -687,6 +785,7 @@ class BrowserPool:
                 ),
                 timeout=cap,
             )
+
 
         try:
             resp = await _fetch()
@@ -914,6 +1013,7 @@ class BrowserPool:
                     max_pages=max(1, self.max_instances),
                     solve_cloudflare=True,
                     useragent=self.user_agent,
+                    extra_headers=client_hint_headers(self.user_agent),
                 )
                 solver = self._solver_session
                 if solver is None:
