@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import json
 import logging
 import os
 import time
@@ -293,8 +294,21 @@ def _search_cache_key(
     return f"search:{query}|{limit}|{language or ''}|{joined}"
 
 
-def _extract_cache_key(urls: List[str], force_render: bool, wait_for: Optional[str], fmt: str, engine: Optional[str]) -> str:
-    return f"extract:{','.join(urls)}|{force_render}|{wait_for or ''}|{fmt}|{engine or ''}"
+def _extract_cache_key(
+    urls: List[str],
+    *,
+    only_main_content: bool,
+    force_render: bool,
+    wait_for: Optional[str],
+    fmt: str,
+    timeout: Optional[int],
+    engine: Optional[str],
+) -> str:
+    """Identify an extraction request without losing URL or option boundaries."""
+    return "extract:" + json.dumps(
+        [urls, only_main_content, force_render, wait_for, fmt, timeout, engine],
+        separators=(",", ":"),
+    )
 
 
 async def run_search(
@@ -414,7 +428,15 @@ async def run_extract(
     extraction path and the same cache.
     """
     cache_enabled = config.cache.enabled and config.cache.extract.enabled and not bypass_cache
-    key = _extract_cache_key(urls, force_render, wait_for, fmt, engine)
+    key = _extract_cache_key(
+        urls,
+        only_main_content=only_main_content,
+        force_render=force_render,
+        wait_for=wait_for,
+        fmt=fmt,
+        timeout=timeout,
+        engine=engine,
+    )
     started = time.perf_counter()
     if cache_enabled:
         cached = extract_cache.get(key)
