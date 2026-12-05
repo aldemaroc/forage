@@ -42,6 +42,20 @@ Object.defineProperty(navigator, 'languages', {get: () => ['pt-BR', 'pt', 'en-US
 Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
 """
 
+# Guards injected at document start on top of the engine's own stealth: WebGL
+# UNMASKED_RENDERER (kills the SwiftShader tell) and UA-CH brands (adds the
+# "Google Chrome" brand stock Chromium omits). Vendored next to this module so
+# a source checkout and the container resolve the same file.
+STEALTH_GUARDS_PATH = pathlib.Path(__file__).parent / "stealth_guards.js"
+
+
+def _stealth_guards_arg() -> Optional[str]:
+    """Absolute path of the guards script, or None when it is absent."""
+    try:
+        return str(STEALTH_GUARDS_PATH) if STEALTH_GUARDS_PATH.is_file() else None
+    except OSError:
+        return None
+
 
 def client_hint_headers(user_agent: str) -> Dict[str, str]:
     """``sec-ch-ua*`` headers that agree with the configured user agent.
@@ -532,6 +546,9 @@ class BrowserPool:
             page = await context.new_page()
             if self.stealth:
                 await page.add_init_script(STEALTH_INIT_SCRIPT)
+                guards = _stealth_guards_arg()
+                if guards:
+                    await page.add_init_script(path=guards)
             await page.goto(
                 url,
                 wait_until="domcontentloaded",
@@ -695,6 +712,7 @@ class BrowserPool:
                 max_pages=max(1, self.max_instances),
                 solve_cloudflare=self.solve_cloudflare,
                 useragent=self.user_agent,
+                init_script=_stealth_guards_arg(),
                 extra_headers=client_hint_headers(self.user_agent),
             )
             try:
@@ -775,13 +793,30 @@ class BrowserPool:
         enforced here and a wedged session is replaced.
         """
         cap = max(1, timeout) + max(0, self.render_timeout_grace)
+        guards = _stealth_guards_arg()
+
+        async def _page_setup(page: Any) -> None:
+            # Page-level init script: runs AFTER the context-level ones the
+            # engine installs (browserforge's UA-CH/navigator overrides), so
+            # the guards get the last word on document start.
+            if not guards:
+                return
+            try:
+                await page.add_init_script(path=guards)
+            except Exception:  # noqa: BLE001 (guards are best-effort)
+                pass
+
         async def _fetch() -> Any:
+            kwargs: Dict[str, Any] = {}
+            if guards:
+                kwargs["page_setup"] = _page_setup
             return await asyncio.wait_for(
                 session.fetch(
                     url,
                     timeout=timeout * 1000,
                     wait_selector=wait_selector,
                     page_action=page_action,
+                    **kwargs,
                 ),
                 timeout=cap,
             )
@@ -1013,6 +1048,7 @@ class BrowserPool:
                     max_pages=max(1, self.max_instances),
                     solve_cloudflare=True,
                     useragent=self.user_agent,
+                    init_script=_stealth_guards_arg(),
                     extra_headers=client_hint_headers(self.user_agent),
                 )
                 solver = self._solver_session
