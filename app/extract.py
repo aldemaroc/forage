@@ -15,8 +15,9 @@ import asyncio
 import fnmatch
 import logging
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 import trafilatura
@@ -274,38 +275,131 @@ def _extract_title(html: str) -> str:
     return ""
 
 
+# --- robots.txt -----------------------------------------------------------
+#
+# Correct-enough RFC 9309 handling for a fetch-on-demand service:
+# - the most specific matching group wins (exact product token beats "*");
+#   groups for the same token merge, per RFC 9309 section 2.2.1;
+# - within the winning group the longest matching rule wins, and Allow
+#   beats Disallow on a tie (section 2.2.2);
+# - matching is on path+query, percent-encoded, case-sensitive (2.2.2);
+# - a 4xx robots.txt means "no restrictions", a 5xx or unreachable one
+#   means "assume disallowed" (section 2.3). The old parser treated every
+#   non-200 as allowed, which is backwards for server errors.
+#
+# Parsed once per origin and cached for a bounded TTL, instead of a fresh
+# GET per URL. Only meaningful when extract.respect_robots is true; the
+# default stays off.
+
+ROBOTS_TTL_SECONDS = 3600.0
+_ROBOTS_CACHE: Dict[str, Tuple[float, Any]] = {}
+_ROBOTS_LOCK = asyncio.Lock()
+
+
+def _robots_product_tokens(ua: str) -> List[str]:
+    """Tokens (lowercased) a client with this UA matches, most specific first.
+
+    The product token is the first word of the UA ("ForageBot/0.1 (...)"
+    -> "foragebot"); fall back to the wildcard group.
+    """
+    first = re.split(r"[\s/()]+", (ua or "").strip())[0] if (ua or "").strip() else ""
+    product = re.sub(r"[^a-z0-9]", "", first.lower())
+    out: List[str] = []
+    if product:
+        out.append(product)
+    out.append("*")
+    return out
+
+
+def _parse_robots(text: str, product_tokens: List[str]) -> List[Tuple[str, str]]:
+    """Rules (kind, pattern) from the most specific matching group(s)."""
+    groups: Dict[str, List[Tuple[str, str]]] = {}
+    current: List[str] = []
+    in_rules = False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key, value = key.strip().lower(), value.strip()
+        if key == "user-agent":
+            # A user-agent line after rules starts a new group (RFC 9309).
+            if in_rules:
+                current = []
+                in_rules = False
+            current.append(value.lower())
+        elif key in ("allow", "disallow"):
+            in_rules = True
+            for agent in current:
+                groups.setdefault(agent, []).append((key, value))
+    # RFC 9309 2.2.1: the most specific matching group wins outright; its
+    # rules are not merged with the wildcard group's.
+    for token in product_tokens:
+        if token in groups:
+            return list(groups[token])
+    return []
+
+
+def _robots_pattern_matches(pattern: str, path_query: str) -> bool:
+    """RFC 9309 2.2.2 matching: ``*`` is any sequence, trailing ``$`` anchors."""
+    anchored = pattern.endswith("$")
+    body = pattern[:-1] if anchored else pattern
+    regex = "^" + re.escape(body).replace(r"\*", ".*") + ("" if anchored else ".*") + "$"
+    return re.match(regex, path_query, re.DOTALL) is not None
+
+
+def _robots_allows(rules: List[Tuple[str, str]], path_query: str) -> bool:
+    best_len = -1
+    best_allow = True
+    for kind, pattern in rules:
+        if not pattern:
+            continue
+        if kind == "disallow" and pattern == "":
+            continue
+        if _robots_pattern_matches(pattern, path_query):
+            if len(pattern) > best_len or (len(pattern) == best_len and kind == "allow"):
+                best_len = len(pattern)
+                best_allow = kind == "allow"
+    return best_allow if best_len >= 0 else True
+
+
 async def _check_robots(client: httpx.AsyncClient, config: ForageConfig, url: str) -> Optional[str]:
     """Return an error string when robots.txt disallows the URL, else None."""
     if not config.extract.respect_robots:
         return None
     parsed = urlparse(url)
-    robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
-    try:
-        resp = await client.get(robots_url, timeout=5)
-        if resp.status_code != 200:
-            return None
-        path = parsed.path or "/"
-        disallowed = False
-        user_agent = "*"
-        for raw in resp.text.splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if ":" not in line:
-                continue
-            key, _, value = line.partition(":")
-            key, value = key.strip().lower(), value.strip()
-            if key == "user-agent":
-                user_agent = value
-            elif key == "disallow" and user_agent == "*":
-                if value == "":
-                    disallowed = False
-                elif value == "/" or path.startswith(value):
-                    disallowed = True
-        if disallowed:
-            return f"Blocked by robots.txt ({robots_url})"
-    except httpx.RequestError:
-        pass
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    now = time.monotonic()
+    cached = _ROBOTS_CACHE.get(origin)
+    if cached is not None and now - cached[0] < ROBOTS_TTL_SECONDS:
+        rules, blocked = cached[1]
+    else:
+        async with _ROBOTS_LOCK:
+            cached = _ROBOTS_CACHE.get(origin)
+            if cached is not None and time.monotonic() - cached[0] < ROBOTS_TTL_SECONDS:
+                rules, blocked = cached[1]
+            else:
+                robots_url = f"{origin}/robots.txt"
+                try:
+                    resp = await client.get(robots_url, timeout=5)
+                except httpx.RequestError:
+                    rules, blocked = [], True
+                else:
+                    if resp.status_code == 200:
+                        rules = _parse_robots(resp.text, _robots_product_tokens(config.extract.user_agent))
+                        blocked = False
+                    elif 400 <= resp.status_code < 500:
+                        rules, blocked = [], False
+                    else:
+                        rules, blocked = [], True
+                _ROBOTS_CACHE[origin] = (time.monotonic(), (rules, blocked))
+    if blocked:
+        return f"Blocked by robots.txt ({origin}/robots.txt unavailable or server error)"
+    path_query = (parsed.path or "/") + (("?" + parsed.query) if parsed.query else "")
+    if not _robots_allows(rules, quote(path_query, safe="/?&=%:@!$'()*+,;~_-.")):
+        return f"Blocked by robots.txt ({origin}/robots.txt)"
     return None
 
 
@@ -564,6 +658,14 @@ async def extract_url(
     # Outbound target policy: refuse private/internal targets before any fetch
     # (the static and browser paths re-check each redirect hop themselves).
     await ensure_allowed(url, allow_private=config.extract.allow_private_targets)
+
+    # robots.txt gate for every path (document, static and browser alike);
+    # fetch_static re-checks from its cache, which is cheap. Off by default.
+    if config.extract.respect_robots:
+        async with httpx.AsyncClient(timeout=5) as _robots_client:
+            robots_error = await _check_robots(_robots_client, config, url)
+        if robots_error:
+            return {"url": original_url, "error": robots_error}
 
     # Documents (pdf/docx/xlsx/pptx/rtf) are extracted from raw bytes -
     # never through the browser (Chromium renders PDFs poorly). Falls back
