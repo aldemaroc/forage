@@ -12,6 +12,7 @@ break a request: every failure here is swallowed.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import threading
@@ -38,7 +39,23 @@ def _trim(value: Any) -> Any:
     return value
 
 
+def _archive_path() -> Path:
+    return PATH.with_name(PATH.name + ".1")
+
+
+def _lock_path() -> Path:
+    return PATH.with_name(PATH.name + ".lock")
+
+
 def _rotate_if_needed() -> None:
+    """Rotate under an inter-process lock: two workers must not race the rename.
+
+    The previous version relied on os.replace being atomic, but the size
+    check and the rename were not atomic together: both workers could pass
+    the check, one renamed, the other then archived the fresh (near-empty)
+    file over the real archive, discarding history. The caller holds the
+    file lock while this runs.
+    """
     try:
         if PATH.stat().st_size < MAX_BYTES:
             return
@@ -46,10 +63,8 @@ def _rotate_if_needed() -> None:
         return
     except OSError:
         return
-    # os.replace is atomic: a second worker rotating at the same instant just
-    # replaces the archive with the same content.
     try:
-        os.replace(PATH, PATH.with_name(PATH.name + ".1"))
+        os.replace(PATH, _archive_path())
     except OSError:
         pass
 
@@ -64,11 +79,22 @@ def record(kind: str, **fields: Any) -> None:
     try:
         with _lock:
             PATH.parent.mkdir(parents=True, exist_ok=True)
-            _rotate_if_needed()
-            # One write() per line under the lock: no interleaved records even
-            # with several workers appending at once.
-            with PATH.open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+            # Inter-process flock: the threading lock only serializes threads
+            # inside one worker; uvicorn workers are separate processes and
+            # could otherwise interleave partial lines and race rotation.
+            with open(_lock_path(), "a", encoding="utf-8") as lock_fh:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    _rotate_if_needed()
+                    # O_APPEND + one write() per line: the kernel appends
+                    # atomically, so records never interleave.
+                    fd = os.open(PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+                    try:
+                        os.write(fd, (line + "\n").encode("utf-8"))
+                    finally:
+                        os.close(fd)
+                finally:
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
 
