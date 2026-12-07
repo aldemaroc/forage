@@ -44,7 +44,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from . import metrics, proctree, reqlog
-from .auth import extract_bearer, key_is_valid, load_api_keys
+from .auth import key_is_valid, load_api_keys
 from .browser import BrowserPool, SearchBrowser
 from .cache import TTLCache
 from .config import load_config
@@ -138,7 +138,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def require_auth(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),  # noqa: B008 (FastAPI dependency idiom)
 ) -> None:
     """Reject unauthenticated requests when auth.enabled is true."""
     if not config.auth.enabled:
@@ -513,7 +513,6 @@ async def _run_extract_inner(
         timeout=timeout,
         engine=engine,
     )
-    started = time.perf_counter()
     if cache_enabled:
         cached = extract_cache.get(key)
         if cached is not None:

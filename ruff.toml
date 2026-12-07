@@ -1,0 +1,6 @@
+# Lint gate for CI: only bug-bearing rule families, so the signal stays
+# actionable. Style-only rules are deliberately out of scope.
+line-length = 120
+
+[lint]
+select = ["B", "A", "F", "E9"]

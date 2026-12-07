@@ -31,5 +31,10 @@ jobs:
       - name: Compile check
         run: python -m compileall -q app plugins tests
 
+      - name: Lint (bug-bearing rules)
+        run: |
+          pip install ruff
+          ruff check app plugins
+
       - name: Unit tests
         run: python -m unittest discover -s tests

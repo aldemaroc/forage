@@ -271,7 +271,7 @@ class ForageWebSearchProvider(WebSearchProvider):
     async def full_extract(
         self,
         urls: List[str],
-        format: str = "markdown",
+        format: str = "markdown",  # noqa: A002 (Hermes tool contract kwarg)
         force_render: bool = False,
         wait_for: Optional[str] = None,
         timeout: Optional[int] = None,

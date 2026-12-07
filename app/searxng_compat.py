@@ -76,7 +76,7 @@ def _make_auth(config: Any) -> Callable[..., None]:
 
     def _auth(
         request: Request,
-        credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+        credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),  # noqa: B008 (FastAPI dependency idiom)
     ) -> None:
         if not config.auth.enabled:
             return
@@ -132,9 +132,6 @@ def _envelope(
     extra_unresponsive: Sequence[Sequence[str]] = (),
 ) -> Dict[str, Any]:
     """SearXNG's top-level JSON envelope, with no field invented beyond it."""
-    ok_engines = [
-        name for name, status in engine_status.items() if status.get("status") == "ok"
-    ]
     unresponsive: List[List[str]] = []
     for name, status in engine_status.items():
         state = status.get("status")

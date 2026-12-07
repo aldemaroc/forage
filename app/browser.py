@@ -897,7 +897,7 @@ class BrowserPool:
                 await self._reset_solver_session(f"hard timeout after {cap}s")
             else:
                 await self._recycle_scrapling_session(f"hard timeout after {cap}s")
-            raise RenderTimeout(f"render timed out after {cap}s")
+            raise RenderTimeout(f"render timed out after {cap}s") from None
         except Exception as exc:  # noqa: BLE001
             if not _is_dead_browser(exc):
                 raise
