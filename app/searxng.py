@@ -18,7 +18,7 @@ from .config import ForageConfig
 logger = logging.getLogger(__name__)
 
 
-def search_searxng(
+async def search_searxng(
     config: ForageConfig,
     query: str,
     limit: int,
@@ -38,13 +38,13 @@ def search_searxng(
         params["engines"] = ",".join(engines)
 
     try:
-        resp = httpx.get(
-            f"{base}/search",
-            params=params,
-            timeout=config.search.timeout,
-            headers={"Accept": "application/json"},
-        )
-        resp.raise_for_status()
+        async with httpx.AsyncClient(timeout=config.search.timeout) as client:
+            resp = await client.get(
+                f"{base}/search",
+                params=params,
+                headers={"Accept": "application/json"},
+            )
+            resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
         logger.warning("SearXNG HTTP error: %s", exc)
         return {

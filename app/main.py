@@ -371,7 +371,7 @@ async def run_search(
                 engines=engines,
             )
     else:
-        result = search_searxng(
+        result = await search_searxng(
             config,
             query=query,
             limit=limit,
