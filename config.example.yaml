@@ -36,8 +36,8 @@ search:
   default_lang: pt-BR     # language passed to the search backend
   # Which search backend to use:
   #   "forage" (default): Forage's own SERP engines (browser render + DOM parse),
-  #             no SearXNG needed. Order matters: engines run in this order,
-  #             the first one alone, extra engines in parallel when needed.
+  #             no SearXNG needed. Order matters: engines run one at a time in
+  #             this order, stopping as soon as the limit is reached.
   #   "searxng": aggregates through the SearXNG instance above
   provider: forage
   # provider=forage: list of SERP engines, in order of preference.

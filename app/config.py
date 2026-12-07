@@ -99,6 +99,12 @@ DEFAULTS: Dict[str, Any] = {
         # google: [scrapling, chrome-local]). Engines not listed here use
         # browser.engine. Empty dict = all use browser.engine.
         "search_engine_overrides": {},
+        # Scrapling session recycling / idle close (see BrowserConfig).
+        "render_timeout_grace": 20,
+        "session_max_renders": 200,
+        "session_max_age": 21600,
+        "close_pages_when_idle": True,
+        "session_idle_timeout": 120,
     },
     "auth": {"enabled": False},
 }
@@ -163,11 +169,11 @@ class CacheConfig:
 
 @dataclass(frozen=True)
 class SearchConfig:
-    searxng_url: str = "http://host.docker.internal:8080"
+    searxng_url: str = "http://searxng:8080"
     default_lang: str = "pt-BR"
-    engines: tuple = ("google", "bing", "brave", "startpage")
+    engines: tuple = ("google", "bing", "duckduckgo")
     timeout: int = 15
-    provider: str = "searxng"  # "searxng" (default) or "forage" (own SERP engines)
+    provider: str = "forage"  # "forage" (default; own SERP engines) or "searxng"
     serp_timeout: int = 20  # provider=forage: seconds per SERP render
     resolve_urls: bool = True  # provider=forage: follow engine redirect tokens for the exact URL
     resolve_timeout: int = 8  # provider=forage: seconds per redirect resolution request
@@ -200,7 +206,7 @@ class ExtractConfig:
     timeout: int = 30
     max_content_chars: int = 100000
     only_main_content: bool = True
-    engine: str = "trafilatura"   # "trafilatura" (default) or "readability"
+    engine: str = "readability"   # "readability" (default) or "trafilatura"
     user_agent: str = "ForageBot/0.1 (+https://github.com/aldemaroc/forage)"
     browser_user_agent: Optional[str] = None
     respect_robots: bool = False
@@ -248,7 +254,7 @@ class SearchBrowserConfig:
 
 @dataclass(frozen=True)
 class BrowserConfig:
-    engine: str = "playwright"  # "playwright" (default), "patchright", "scrapling" or "obscura"
+    engine: str = "scrapling"  # "scrapling" (default), "playwright", "patchright", "obscura" or "chrome-local"
     cdp_url: str = ""  # engine=obscura: CDP endpoint (http://host:port or ws://host:port)
     min_idle: int = 1
     max_instances: int = 5
