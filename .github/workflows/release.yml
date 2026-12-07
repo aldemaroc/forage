@@ -24,7 +24,30 @@ env:
   PLATFORMS: linux/amd64
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pinned requirements
+        run: pip install -r requirements.txt
+
+      - name: Compile check
+        run: python -m compileall -q app plugins tests
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+
   release:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
