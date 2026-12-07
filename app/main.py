@@ -338,7 +338,7 @@ async def run_search(
                 "hit",
                 "ok" if cached.get("success") else "error",
                 time.perf_counter() - started,
-                len(cached.get("data") or []),
+                _results_count(cached),
             )
             reqlog.record(
                 "search",
@@ -391,7 +391,7 @@ async def run_search(
         header,
         "ok" if result.get("success") else "error",
         elapsed,
-        len(result.get("data") or []),
+        _results_count(result),
     )
     reqlog.record(
         "search",
