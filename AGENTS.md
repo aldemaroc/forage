@@ -45,7 +45,7 @@ API: `GET /health`, `POST /search`, `POST /extract`,
 - **Hybrid decision flow** in `extract.py` (in order):
   1. Domain override `force_render` / request `force_render` / `wait_for` -> browser
   2. Static fetch (httpx)
-  3. HTTP 401/403/429 -> browser
+  3. HTTP 401 -> fail clean (no credentials to present); HTTP 403/429 -> browser
   4. `needs_browser_render(html, text)` -> browser if ANY check fires
   5. Otherwise deliver the static result
 - **`needs_browser_render` runs 4 independent checks; any one of them sends the

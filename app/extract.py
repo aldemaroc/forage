@@ -695,7 +695,13 @@ async def extract_url(
         if status == 0:
             # network error or robots-blocked; browser rarely helps, fail clean
             return {"url": original_url, "error": "Failed to fetch URL (network error or robots.txt)"}
-        if status in (401, 403, 429):
+        if status == 401:
+            # Missing/invalid credentials: a browser has no credentials to
+            # present either, so it would only return a login page disguised
+            # as content. Fail clean instead of burning a pool slot.
+            logger.info("%s -> HTTP 401 (authentication required)", url)
+            return {"url": original_url, "error": "HTTP 401: authentication required"}
+        if status in (403, 429):
             logger.info("%s -> HTTP %d, falling back to browser", url, status)
             want_browser = True
         elif html is not None and looks_like_challenge(html, _extract_title(html)):
