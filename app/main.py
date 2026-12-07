@@ -291,8 +291,16 @@ def _engine_status(result: Dict[str, Any]) -> Optional[Dict[str, str]]:
 def _search_cache_key(
     query: str, limit: int, language: Optional[str], engines: Optional[List[str]]
 ) -> str:
-    joined = ",".join(sorted(engines)) if engines else ""
-    return f"search:{query}|{limit}|{language or ''}|{joined}"
+    """Identify a search request without losing field boundaries.
+
+    Same JSON treatment as the extract key: the old ``|``-joined format
+    collided whenever the query itself contained ``|`` or ``,``.
+    """
+    return "search:" + json.dumps(
+        [query, limit, language, sorted(engines) if engines else None],
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
 
 
 def _extract_cache_key(
