@@ -456,7 +456,12 @@ class BrowserPool:
             except Exception:  # noqa: BLE001
                 pass
         if self._pw is not None:
-            await self._pw.stop()
+            try:
+                await self._pw.stop()
+            except Exception:  # noqa: BLE001 (driver may already be gone)
+                pass
+            finally:
+                self._pw = None
         # Everything above asks nicely. A driver that ignored the close, or a
         # browser tree that failed to go away with it, dies here: one killpg per
         # session covers the driver and every process under it.
@@ -485,6 +490,14 @@ class BrowserPool:
             logger.error("Failed to launch Chromium: %s", exc)
             return None
 
+    @staticmethod
+    def _browser_connected(browser: Any) -> bool:
+        """Liveness probe that never raises on a dead browser object."""
+        try:
+            return bool(browser.is_connected())
+        except Exception:  # noqa: BLE001 (a dead driver raises here)
+            return False
+
     async def acquire(self) -> Any:
         """Get a browser instance (idle or new), respecting max_instances."""
         if not self._started or self._semaphore is None:
@@ -493,21 +506,26 @@ class BrowserPool:
         try:
             while self._idle:
                 ts, browser = self._idle.popleft()
-                if browser.is_connected():
+                if self._browser_connected(browser):
                     return browser
+                # Dead idle instance: drop it and launch a fresh one below
+                # instead of handing a corpse to the render path.
+                logger.warning("Discarding dead idle browser from pool")
             browser = await self._launch_new()
             if browser is None:
-                self._semaphore.release()
                 raise RuntimeError("Could not launch Chromium")
             return browser
-        except Exception:
+        except BaseException:
+            # Single release point: the old code released here and again in
+            # the launch-failure branch, which could over-release the
+            # semaphore and admit more renders than max_instances.
             self._semaphore.release()
             raise
 
     def release(self, browser: Any) -> None:
         """Return a browser to the idle pool."""
         try:
-            if browser.is_connected():
+            if self._browser_connected(browser):
                 self._idle.append((time.monotonic(), browser))
         finally:
             self._semaphore.release()
