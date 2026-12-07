@@ -303,6 +303,10 @@ def _extract_title(html: str) -> str:
 # default stays off.
 
 ROBOTS_TTL_SECONDS = 3600.0
+# A failed or 5xx robots fetch is transient by definition: cache the
+# refusal for only this long, then retry, instead of pinning the origin
+# as blocked for the full hour on one network blip.
+ROBOTS_FAILURE_TTL_SECONDS = 60.0
 _ROBOTS_CACHE: Dict[str, Tuple[float, Any]] = {}
 _ROBOTS_LOCK = asyncio.Lock()
 
@@ -382,14 +386,23 @@ async def _check_robots(client: httpx.AsyncClient, config: ForageConfig, url: st
         return None
     parsed = urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
-    now = time.monotonic()
+
+    def _fresh(entry: Any) -> bool:
+        if entry is None:
+            return False
+        stored_at, (cached_rules, cached_blocked) = entry
+        ttl = ROBOTS_FAILURE_TTL_SECONDS if cached_blocked else ROBOTS_TTL_SECONDS
+        return time.monotonic() - stored_at < ttl
+
     cached = _ROBOTS_CACHE.get(origin)
-    if cached is not None and now - cached[0] < ROBOTS_TTL_SECONDS:
+    if _fresh(cached):
+        assert cached is not None  # narrowed by _fresh
         rules, blocked = cached[1]
     else:
         async with _ROBOTS_LOCK:
             cached = _ROBOTS_CACHE.get(origin)
-            if cached is not None and time.monotonic() - cached[0] < ROBOTS_TTL_SECONDS:
+            if _fresh(cached):
+                assert cached is not None  # narrowed by _fresh
                 rules, blocked = cached[1]
             else:
                 robots_url = f"{origin}/robots.txt"
