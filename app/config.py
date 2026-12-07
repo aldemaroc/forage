@@ -58,6 +58,7 @@ DEFAULTS: Dict[str, Any] = {
         "raw_content_markdown": True,
         "prefer_markdown": True,   # negotiate Accept: text/markdown; use native markdown when the server serves it
         "allow_private_targets": False,  # block private/loopback/link-local/metadata targets
+        "max_download_bytes": 134217728,  # 128 MiB hard cap on any single download (static or document)
         "domain_overrides": {},
     },
     "browser": {
@@ -213,6 +214,7 @@ class ExtractConfig:
     # prompt-injected page), and this service usually runs on the same network
     # as the things worth not exposing.
     allow_private_targets: bool = False
+    max_download_bytes: int = 134217728  # 128 MiB; a URL serving more is refused, not buffered
     domain_overrides: tuple = ()
 
 
@@ -354,6 +356,8 @@ class ForageConfig:
         for name, op in (("search", self.cache.search), ("extract", self.cache.extract)):
             if op.ttl < 0:
                 raise ValueError(f"cache.{name}.ttl deve ser >= 0: {op.ttl}")
+        if self.extract.max_download_bytes < 1:
+            raise ValueError(f"extract.max_download_bytes deve ser >= 1: {self.extract.max_download_bytes}")
         if self.browser.max_instances < 0 or self.browser.min_idle < 0:
             raise ValueError("browser pool sizes devem ser >= 0")
         if self.browser.scroll_steps < 0:

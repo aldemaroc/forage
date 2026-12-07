@@ -141,6 +141,28 @@ async def ensure_allowed(url: str, *, allow_private: bool) -> None:
     await asyncio.to_thread(_check, url, allow_private)
 
 
+class DownloadTooLarge(Exception):
+    """The response body exceeded the configured download cap."""
+
+
+async def read_capped(resp: Any, max_bytes: int) -> bytes:
+    """Read a streamed response body, refusing anything over ``max_bytes``.
+
+    ``client.get`` buffers the whole body before the caller sees it, so a
+    hostile or broken origin serving gigabytes would land in worker RAM
+    first. Streaming through ``client.stream`` and counting bytes keeps the
+    peak at the cap instead of the origin's choosing.
+    """
+    total = 0
+    chunks: list[bytes] = []
+    async for chunk in resp.aiter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise DownloadTooLarge(f"download exceeded {max_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def get_following_redirects(
     client: Any,
     url: str,
@@ -148,6 +170,7 @@ async def get_following_redirects(
     allow_private: bool,
     headers: Optional[dict] = None,
     max_redirects: int = 10,
+    max_bytes: Optional[int] = None,
 ) -> Any:
     """GET with redirects followed by hand, so each hop is checked.
 
@@ -158,11 +181,20 @@ async def get_following_redirects(
     current = url
     for _ in range(max_redirects + 1):
         await ensure_allowed(current, allow_private=allow_private)
-        resp = await client.get(current, headers=headers, follow_redirects=False)
-        if not resp.is_redirect:
-            return resp
-        location = resp.headers.get("location")
-        if not location:
-            return resp
+        if max_bytes is not None:
+            async with client.stream("GET", current, headers=headers, follow_redirects=False) as resp:
+                if not resp.is_redirect or not resp.headers.get("location"):
+                    body = await read_capped(resp, max_bytes)
+                    # Materialize the buffered attributes callers read (.text/.content).
+                    resp._content = body
+                    return resp
+                location = resp.headers.get("location", "")
+        else:
+            resp = await client.get(current, headers=headers, follow_redirects=False)
+            if not resp.is_redirect:
+                return resp
+            location = resp.headers.get("location")
+            if not location:
+                return resp
         current = urljoin(str(resp.url), location)
     raise TargetBlocked(f"Blocked by policy: more than {max_redirects} redirects from {url}")

@@ -85,6 +85,7 @@ extract:
   prefer_markdown: true   # negotiate Accept: text/markdown; when the server serves native
                           # markdown (e.g. via .htaccess / Vary: Accept), use it directly
                           # instead of converting HTML with trafilatura (method: "markdown")
+  max_download_bytes: 134217728 # 128 MiB hard cap on any single download (static fetch or document); a larger body is refused, not buffered
   allow_private_targets: false
                           # false (default): refuse private, loopback, link-local and
                           # cloud metadata targets, before the fetch and again on every

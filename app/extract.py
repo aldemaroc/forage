@@ -25,7 +25,7 @@ from markdownify import markdownify as _markdownify
 from .browser import BrowserPool
 from .config import ForageConfig
 from .documents import extract_document_bytes, looks_like_document
-from .netguard import TargetBlocked, ensure_allowed, get_following_redirects
+from .netguard import DownloadTooLarge, TargetBlocked, ensure_allowed, get_following_redirects
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +332,11 @@ async def _extract_document(
                 url,
                 allow_private=config.extract.allow_private_targets,
                 headers=headers,
+                max_bytes=config.extract.max_download_bytes,
             )
+    except DownloadTooLarge as exc:
+        logger.warning("Document download too large for %s: %s", url, exc)
+        return None
     except httpx.RequestError as exc:
         logger.warning("Document download failed for %s: %s", url, exc)
         return None
@@ -412,6 +416,7 @@ async def fetch_static(
                     url,
                     allow_private=config.extract.allow_private_targets,
                     headers=headers,
+                    max_bytes=config.extract.max_download_bytes,
                 )
                 if resp.status_code in RETRY_STATUS and attempt < RETRY_ATTEMPTS - 1:
                     logger.info(
@@ -422,6 +427,9 @@ async def fetch_static(
                     continue
                 content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
                 return resp.text, resp.status_code, str(resp.url), content_type
+            except DownloadTooLarge:
+                logger.warning("Static download exceeded cap for %s", url)
+                return None, 0, url, ""
             except httpx.RequestError as exc:
                 if attempt < RETRY_ATTEMPTS - 1:
                     logger.info("%s -> request error, retrying in %.1fs: %s", url, RETRY_DELAY, exc)
