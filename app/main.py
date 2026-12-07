@@ -251,7 +251,8 @@ class ExtractRequest(BaseModel):
 #: ``other`` for anything unforeseen. The label is whitelisted because a label
 #: value invented at runtime would add a series nobody asked for.
 _EXTRACT_METHODS = frozenset(
-    {"static", "browser", "browser+solver", "browser+readability", "pdf", "docx", "xlsx", "pptx", "rtf"}
+    {"static", "browser", "browser+solver", "browser+readability", "markdown",
+     "pdf", "docx", "xlsx", "pptx", "rtf", "document"}
 )
 
 
