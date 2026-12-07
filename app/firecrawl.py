@@ -264,7 +264,7 @@ def build_firecrawl_router(
         cache_state = "disabled"
         document: Dict[str, Any] = {}
         failure: Optional[str] = None
-        for fmt, (result, state) in zip(formats_to_extract, outcomes):
+        for fmt, (result, state) in zip(formats_to_extract, outcomes, strict=True):
             cache_state = state
             if "error" in result:
                 failure = failure or str(result["error"])

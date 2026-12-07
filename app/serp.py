@@ -658,7 +658,12 @@ async def _apply_redirect_resolution(
         if final is not None or time.monotonic() >= deadline:
             continue
         resolved[index] = await browser.resolve_by_navigation(targets[index], timeout=timeout)
-    for result, final in zip(pending, resolved or []):
+    # Normalize to one slot per pending result first: a resolver returning a
+    # shorter list would otherwise leave resolve/resolve_referer set on the
+    # tail, leaking internal fields into the public payload.
+    finals = list(resolved or [])
+    finals += [None] * (len(pending) - len(finals))
+    for result, final in zip(pending, finals, strict=True):
         result.pop("resolve", None)
         result.pop("resolve_referer", None)
         if final:
