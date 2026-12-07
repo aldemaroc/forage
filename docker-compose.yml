@@ -1,13 +1,8 @@
 services:
   forage:
-    build: .
-    # Published image: docker pull ghcr.io/aldemaroc/forage:latest
-    # `build: .` above keeps local builds working; compose tags the local build
-    # with this name. To run the published image without building, comment out
-    # the build line and use `docker compose pull && docker compose up -d`.
-    # `latest` follows the newest release: `docker compose pull` upgrades. Pin
-    # the exact version (`:1.2.0`) instead when you want updates to be a
-    # deliberate step.
+    # Always the published image: `docker compose pull && docker compose up -d`
+    # follows the newest release. There is no `build:` on purpose, so a local
+    # build can never take over this tag.
     image: ghcr.io/aldemaroc/forage:latest
     container_name: forage
     restart: always
