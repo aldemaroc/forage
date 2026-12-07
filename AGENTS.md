@@ -83,7 +83,7 @@ API: `GET /health`, `POST /search`, `POST /extract`,
   via CDP).
 - **Cache in memory, per operation**: search ON (TTL 300s, protects the search
   engines from bot detection, whether they are Forage's own SERP renders or
-  SearXNG), extract OFF by default (always fresh; TTL 120s on the instance).
+  SearXNG), extract OFF by default in the built-in defaults (always fresh; TTL 3600s when enabled in config).
   Master switch `cache.enabled` + per-section toggles.
 - **Config reload = container restart only.** The config decides whether
   browser processes start; hot reload would be fragile. 1-2s downtime is fine.
@@ -294,8 +294,8 @@ x.com = browser; a Cloudflare-protected page = browser + challenge handling.
   `ghcr.io/<owner>/forage` and opens the GitHub Release. The workflow refuses
   to run when the tag does not match `app/__init__.py`.
 - Keep commits consolidated: one commit per coherent change, not one per edit.
-- `docker-compose.yml` references the published image and keeps `build: .`, so
-  a local build and a pulled image are interchangeable.
+- `docker-compose.yml` references the published image only (no `build:`), so a
+  local build can never take over the published tag; pull the image instead.
 
 ## Docs map
 
