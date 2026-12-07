@@ -279,6 +279,10 @@ SEARXNG_RELIABILITY = _gauge(
 
 # engine -> [sent, ok, results, sum_total, sum_http]
 _ENGINE_STATE: dict[str, list] = {}
+# Upper bound on tracked engines: the SERP registry is a closed set today,
+# but an unbounded dict keyed by a free-form name is a slow memory leak if a
+# future caller passes user input. Evict the least-recently-seen engine.
+_ENGINE_STATE_MAX = 64
 
 
 # --- Recording helpers -----------------------------------------------------
@@ -346,7 +350,11 @@ def observe_engine(
     is the share of it spent inside the browser render, so processing is the
     difference. Called once per engine per search.
     """
+    if engine not in _ENGINE_STATE and len(_ENGINE_STATE) >= _ENGINE_STATE_MAX:
+        _ENGINE_STATE.pop(next(iter(_ENGINE_STATE)))
     state = _ENGINE_STATE.setdefault(engine, [0, 0, 0, 0.0, 0.0])
+    # Touch: move to the end so eviction drops the least-recently-seen engine.
+    _ENGINE_STATE[engine] = _ENGINE_STATE.pop(engine)
     state[0] += 1
     state[1] += 1 if ok else 0
     state[2] += max(results, 0)
