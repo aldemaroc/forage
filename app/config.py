@@ -26,6 +26,7 @@ DEFAULTS: Dict[str, Any] = {
         "port": 3672,
         "workers": 2,
         "log_level": "info",
+        "max_inflight": 64,  # generous global cap on concurrent search/extract work per worker; 0 = unlimited
     },
     "cache": {
         "enabled": True,
@@ -128,6 +129,7 @@ class ServerConfig:
     host: str = "0.0.0.0"
     port: int = 3672
     workers: int = 2
+    max_inflight: int = 64  # generous cap on concurrent work per worker; 0 = unlimited
     log_level: str = "info"
     # Every browser driver runs in its own session and its owner kills the session
     # on teardown. This interval belongs to the supervisor's janitor, which only
@@ -357,6 +359,8 @@ class ForageConfig:
             raise ValueError(f"server.port inválida: {self.server.port}")
         if self.server.workers < 1:
             raise ValueError(f"server.workers deve ser >= 1: {self.server.workers}")
+        if self.server.max_inflight < 0:
+            raise ValueError(f"server.max_inflight deve ser >= 0 (0 = sem limite): {self.server.max_inflight}")
         if self.cache.max_entries < 1:
             raise ValueError(f"cache.max_entries deve ser >= 1: {self.cache.max_entries}")
         for name, op in (("search", self.cache.search), ("extract", self.cache.extract)):

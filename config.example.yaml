@@ -11,6 +11,7 @@ server:
   host: 0.0.0.0            # bind inside the container (bridge requires 0.0.0.0)
   port: 3672               # default port (T9 of "FORA"); customize freely
   workers: 2               # uvicorn workers
+  max_inflight: 64         # generous cap on concurrent search/extract work per worker; over-capacity requests fail fast with 503. 0 = unlimited
   log_level: info          # debug | info | warning | error
   janitor_interval: 30     # seconds between sweeps for sessions left by a dead worker
 

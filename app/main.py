@@ -64,6 +64,32 @@ logging.basicConfig(
 )
 logger = logging.getLogger("forage")
 
+# Generous global concurrency cap (per worker): without it, a burst of
+# 20-URL extracts times many concurrent requests queues unbounded work
+# behind the browser pool semaphore and clients time out silently.
+# Over-capacity requests fail fast with a clear 503 instead.
+_INFLIGHT: Optional[asyncio.Semaphore] = (
+    asyncio.Semaphore(config.server.max_inflight) if config.server.max_inflight > 0 else None
+)
+
+
+class ServiceBusy(RuntimeError):
+    """Too many requests already in flight on this worker."""
+
+
+async def _acquire_inflight() -> None:
+    if _INFLIGHT is None:
+        return
+    if _INFLIGHT.locked():
+        raise ServiceBusy("server busy: too many requests in flight, retry shortly")
+    await _INFLIGHT.acquire()
+
+
+def _release_inflight() -> None:
+    if _INFLIGHT is not None:
+        _INFLIGHT.release()
+
+
 search_cache = TTLCache(max_entries=config.cache.max_entries)
 extract_cache = TTLCache(max_entries=config.cache.max_entries)
 
@@ -327,6 +353,20 @@ async def run_search(
     engines: Optional[List[str]] = None,
     bypass_cache: bool = False,
 ) -> tuple[Dict[str, Any], str]:
+    await _acquire_inflight()
+    try:
+        return await _run_search_inner(query, limit, language, engines, bypass_cache)
+    finally:
+        _release_inflight()
+
+
+async def _run_search_inner(
+    query: str,
+    limit: int,
+    language: Optional[str] = None,
+    engines: Optional[List[str]] = None,
+    bypass_cache: bool = False,
+) -> tuple[Dict[str, Any], str]:
     """Search through the configured provider, with cache.
 
     Returns ``(payload, cache_state)``. Used by ``POST /search`` and by the
@@ -419,6 +459,33 @@ async def run_search(
 
 
 async def run_extract(
+    urls: List[str],
+    *,
+    fmt: str = "markdown",
+    only_main_content: bool = True,
+    force_render: bool = False,
+    wait_for: Optional[str] = None,
+    timeout: Optional[int] = None,
+    engine: Optional[str] = None,
+    bypass_cache: bool = False,
+) -> tuple[List[Dict[str, Any]], str]:
+    await _acquire_inflight()
+    try:
+        return await _run_extract_inner(
+            urls,
+            fmt=fmt,
+            only_main_content=only_main_content,
+            force_render=force_render,
+            wait_for=wait_for,
+            timeout=timeout,
+            engine=engine,
+            bypass_cache=bypass_cache,
+        )
+    finally:
+        _release_inflight()
+
+
+async def _run_extract_inner(
     urls: List[str],
     *,
     fmt: str = "markdown",
@@ -579,9 +646,12 @@ async def search(
     """Search via the configured provider (SearXNG or Forage's own SERP
     engines), normalized to the Hermes web-search envelope."""
     bypass = bool(cache_control and "no-cache" in cache_control.lower())
-    result, header = await run_search(
-        req.query, req.limit, req.language, req.engines, bypass_cache=bypass
-    )
+    try:
+        result, header = await run_search(
+            req.query, req.limit, req.language, req.engines, bypass_cache=bypass
+        )
+    except ServiceBusy as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return JSONResponse(content=result, headers={"X-Forage-Cache": header})
 
 
@@ -602,16 +672,19 @@ async def extract(
         elif "raw_html" in req.formats:
             fmt = "html"
 
-    results, header = await run_extract(
-        req.urls,
-        fmt=fmt,
-        only_main_content=req.only_main_content,
-        force_render=req.force_render,
-        wait_for=req.wait_for,
-        timeout=req.timeout,
-        engine=req.engine,
-        bypass_cache=bypass,
-    )
+    try:
+        results, header = await run_extract(
+            req.urls,
+            fmt=fmt,
+            only_main_content=req.only_main_content,
+            force_render=req.force_render,
+            wait_for=req.wait_for,
+            timeout=req.timeout,
+            engine=req.engine,
+            bypass_cache=bypass,
+        )
+    except ServiceBusy as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return JSONResponse(
         content={"success": True, "data": results}, headers={"X-Forage-Cache": header}
     )
