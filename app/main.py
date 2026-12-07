@@ -320,10 +320,14 @@ def _search_cache_key(
     """Identify a search request without losing field boundaries.
 
     Same JSON treatment as the extract key: the old ``|``-joined format
-    collided whenever the query itself contained ``|`` or ``,``.
+    collided whenever the query itself contained ``|`` or ``,``. The engine
+    list keeps the requested order on purpose: in ``serp.py`` the first
+    engine runs alone and the rest only backfill, so ``[google,
+    duckduckgo]`` and ``[duckduckgo, google]`` are different searches and
+    must not share a cache entry (issue #21).
     """
     return "search:" + json.dumps(
-        [query, limit, language, sorted(engines) if engines else None],
+        [query, limit, language, list(engines) if engines else None],
         separators=(",", ":"),
         ensure_ascii=False,
     )
