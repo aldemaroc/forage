@@ -37,6 +37,17 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 RETRY_DELAY = 0.5
 RETRY_ATTEMPTS = 2  # total attempts: 1 initial + 1 retry
 
+
+def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+    """Retry-After as seconds (delta-seconds form; HTTP-date is ignored)."""
+    if not value:
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    return max(0.0, seconds) if seconds >= 0 else None
+
 SPA_MARKERS = [
     'id="root"',
     'id="app"',
@@ -479,6 +490,7 @@ def _with_final_url(result: Dict[str, Any], final_url: Optional[str], original: 
 async def fetch_static(
     config: ForageConfig,
     url: str,
+    timeout: Optional[int] = None,
 ) -> Tuple[Optional[str], int, str, str]:
     """Fetch URL with plain HTTP. Returns (html, status, final_url, content_type).
 
@@ -498,7 +510,9 @@ async def fetch_static(
         "User-Agent": config.extract.user_agent,
         "Accept": accept,
     }
-    async with httpx.AsyncClient(timeout=config.extract.timeout) as client:
+    budget = float(timeout) if timeout is not None else float(config.extract.timeout)
+    deadline = time.monotonic() + budget
+    async with httpx.AsyncClient(timeout=budget) as client:
         await ensure_allowed(url, allow_private=config.extract.allow_private_targets)
         robots_error = await _check_robots(client, config, url)
         if robots_error:
@@ -513,11 +527,23 @@ async def fetch_static(
                     max_bytes=config.extract.max_download_bytes,
                 )
                 if resp.status_code in RETRY_STATUS and attempt < RETRY_ATTEMPTS - 1:
+                    wait = _parse_retry_after(resp.headers.get("retry-after"))
+                    if wait is None:
+                        wait = RETRY_DELAY
+                    remaining = deadline - time.monotonic()
+                    if wait > remaining:
+                        # Honouring the server would blow the global budget:
+                        # report the rate limit instead of waiting past it.
+                        logger.info(
+                            "%s -> HTTP %d, Retry-After %.0fs exceeds remaining budget %.0fs",
+                            url, resp.status_code, wait, max(0.0, remaining),
+                        )
+                        return resp.text, resp.status_code, str(resp.url), resp.headers.get("content-type", "").split(";")[0].strip().lower()
                     logger.info(
                         "%s -> HTTP %d (transient), retrying in %.1fs",
-                        url, resp.status_code, RETRY_DELAY,
+                        url, resp.status_code, wait,
                     )
-                    await asyncio.sleep(RETRY_DELAY)
+                    await asyncio.sleep(wait)
                     continue
                 content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
                 return resp.text, resp.status_code, str(resp.url), content_type
@@ -525,7 +551,7 @@ async def fetch_static(
                 logger.warning("Static download exceeded cap for %s", url)
                 return None, 0, url, ""
             except httpx.RequestError as exc:
-                if attempt < RETRY_ATTEMPTS - 1:
+                if attempt < RETRY_ATTEMPTS - 1 and time.monotonic() + RETRY_DELAY < deadline:
                     logger.info("%s -> request error, retrying in %.1fs: %s", url, RETRY_DELAY, exc)
                     await asyncio.sleep(RETRY_DELAY)
                     continue
@@ -691,7 +717,7 @@ async def extract_url(
     readability_rendered = False
 
     if not want_browser:
-        html, status, fetched_url, content_type = await fetch_static(config, url)
+        html, status, fetched_url, content_type = await fetch_static(config, url, timeout=effective_timeout)
         if status == 0:
             # network error or robots-blocked; browser rarely helps, fail clean
             return {"url": original_url, "error": "Failed to fetch URL (network error or robots.txt)"}
