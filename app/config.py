@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass, field
+import sys
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, Optional
 
 import yaml
@@ -141,6 +142,51 @@ class ServerConfig:
 # instead of failing the load: an operator upgrading the image should not have to
 # edit the config file for a knob that no longer exists.
 RETIRED_SERVER_KEYS = ("reap_orphans", "reap_interval")
+
+# Top-level sections a config file may set. Anything else is reported and
+# ignored (see _filter_known).
+CONFIG_SECTIONS = ("server", "cache", "search", "extract", "browser", "auth", "metrics")
+
+
+def _field_names(cls: type) -> frozenset:
+    return frozenset(item.name for item in fields(cls))  # type: ignore[arg-type]
+
+
+def _filter_known(section: str, cls: type, data: Any) -> Dict[str, Any]:
+    """Drop keys the dataclass does not know, warning once per key.
+
+    A config file written for a newer image than the one running, or a typo,
+    must not stop the service from starting: the unknown key is ignored, the
+    built-in default applies, and the startup log says which key was dropped.
+    """
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Config section {section} deve ser um mapa: {data!r}")
+    known = _field_names(cls)
+    kept: Dict[str, Any] = {}
+    for key, value in data.items():
+        if key in known:
+            kept[key] = value
+        else:
+            logger.warning(
+                "Config key %s.%s is not used by this version and was ignored "
+                "(the built-in default applies); check the key name or the "
+                "image version",
+                section,
+                key,
+            )
+    return kept
+
+
+def _warn_unknown_sections(data: Dict[str, Any]) -> None:
+    for key in data:
+        if key not in CONFIG_SECTIONS:
+            logger.warning(
+                "Config section '%s' is not used by this version and was ignored",
+                key,
+            )
+
 
 
 @dataclass(frozen=True)
@@ -296,9 +342,13 @@ class ForageConfig:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], source_path: str) -> "ForageConfig":
+        _warn_unknown_sections(data)
+        for name in CONFIG_SECTIONS:
+            if name in data and not isinstance(data[name], dict):
+                raise ValueError(f"Config section {name} deve ser um mapa: {data[name]!r}")
         server = data.get("server", {})
         cache = data.get("cache", {})
-        search = data.get("search", {})
+        search = _filter_known("search", SearchConfig, data.get("search", {}))
         extract = data.get("extract", {})
         browser = data.get("browser", {})
         auth = data.get("auth", {})
@@ -306,7 +356,7 @@ class ForageConfig:
         server_params = {}
         for key, value in server.items():
             if key in RETIRED_SERVER_KEYS:
-                logging.getLogger(__name__).warning(
+                logger.warning(
                     "Config key server.%s is no longer used and was ignored "
                     "(browser sessions are killed per request now)",
                     key,
@@ -314,13 +364,17 @@ class ForageConfig:
                 continue
             server_params[key] = value
         return cls(
-            server=ServerConfig(**server_params),
+            server=ServerConfig(**_filter_known("server", ServerConfig, server_params)),
             cache=CacheConfig(
                 enabled=cache.get("enabled", True),
                 max_entries=cache.get("max_entries", 500),
                 sweep_interval=cache.get("sweep_interval", 30),
-                search=CacheOpConfig(**cache.get("search", {})),
-                extract=CacheOpConfig(**cache.get("extract", {})),
+                search=CacheOpConfig(
+                    **_filter_known("cache.search", CacheOpConfig, cache.get("search", {}))
+                ),
+                extract=CacheOpConfig(
+                    **_filter_known("cache.extract", CacheOpConfig, cache.get("extract", {}))
+                ),
             ),
             search=SearchConfig(
                 searxng_url=search.get("searxng_url", DEFAULTS["search"]["searxng_url"]),
@@ -334,24 +388,65 @@ class ForageConfig:
                 resolve_budget=int(search.get("resolve_budget", DEFAULTS["search"]["resolve_budget"])),
             ),
             extract=ExtractConfig(
-                **{
-                    **extract,
-                    "domain_overrides": tuple(
-                        DomainOverride(pattern=pattern, **over)
-                        for pattern, over in extract.get("domain_overrides", {}).items()
-                    ),
-                }
+                **_filter_known(
+                    "extract",
+                    ExtractConfig,
+                    {
+                        **extract,
+                        "domain_overrides": tuple(
+                            DomainOverride(
+                                pattern=pattern,
+                                **_filter_known(
+                                    f"extract.domain_overrides[{pattern}]",
+                                    DomainOverride,
+                                    {
+                                        key: value
+                                        for key, value in (over or {}).items()
+                                        if key != "pattern"
+                                    },
+                                ),
+                            )
+                            for pattern, over in extract.get("domain_overrides", {}).items()
+                        ),
+                    },
+                )
             ),
             browser=BrowserConfig(
-                **{
-                    **{k: v for k, v in browser.items() if k != "search"},
-                    "search": SearchBrowserConfig(**browser.get("search", {})),
-                }
+                **_filter_known(
+                    "browser",
+                    BrowserConfig,
+                    {
+                        **{k: v for k, v in browser.items() if k != "search"},
+                        "search": SearchBrowserConfig(
+                            **_filter_known(
+                                "browser.search",
+                                SearchBrowserConfig,
+                                browser.get("search", {}),
+                            )
+                        ),
+                    },
+                )
             ),
-            auth=AuthConfig(**auth),
+            auth=AuthConfig(**_filter_known("auth", AuthConfig, auth)),
             source_path=source_path,
-            metrics=MetricsConfig(**metrics),
+            metrics=MetricsConfig(**_filter_known("metrics", MetricsConfig, metrics)),
         )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Effective configuration as a plain dict, in YAML file shape.
+
+        Used by ``python -m app.config`` to print what the service actually
+        runs with (defaults merged in, ``domain_overrides`` keyed by pattern
+        again). A file bind-mounted read-only is never rewritten.
+        """
+        data = asdict(self)
+        data.pop("source_path", None)
+        overrides = data.get("extract", {}).pop("domain_overrides", [])
+        data["extract"]["domain_overrides"] = {
+            override.pop("pattern"): override for override in overrides
+        }
+        data["search"]["engines"] = list(data["search"].get("engines", []))
+        return data
 
     def validate(self) -> None:
         """Raise ValueError on invalid configuration values."""
@@ -490,3 +585,37 @@ def load_config(path: Optional[str] = None) -> ForageConfig:
     config = ForageConfig.from_dict(merged, source_path=config_path)
     config.validate()
     return config
+
+
+def _main(argv: Optional[list] = None) -> int:
+    """Print the effective configuration (defaults merged in) as YAML.
+
+    ``python -m app.config`` prints what the service will actually run with,
+    which is the file plus every built-in default, and also surfaces the keys
+    and sections that were ignored. Nothing is written back: the file may be a
+    read-only bind mount, and rewriting it would drop its comments.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="python -m app.config",
+        description="Print the effective Forage configuration as YAML.",
+    )
+    parser.add_argument(
+        "--path",
+        default=None,
+        help="Config file to read (default: FORAGE_CONFIG, then %s)" % DEFAULT_CONFIG_PATH,
+    )
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    try:
+        config = load_config(args.path)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(yaml.safe_dump(config.to_dict(), sort_keys=False, default_flow_style=False), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

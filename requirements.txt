@@ -17,3 +17,4 @@ openpyxl==3.1.5        # .xlsx
 python-pptx==1.0.2     # .pptx
 striprtf==0.0.35       # .rtf
 prometheus-client==0.26.0  # GET /metrics exposition (issue #11)
+PySocks==1.7.1            # urllib3 SOCKS support; trafilatura imports urllib3.contrib.socks (issue #22)
