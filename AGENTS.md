@@ -319,7 +319,9 @@ x.com = browser; a Cloudflare-protected page = browser + challenge handling.
 - No em dashes (—) or en dashes (–) anywhere; use hyphens or commas.
 - Do not write anything that reads like generic AI output; be direct and
   specific.
-- License: AGPL v3 (see LICENSE). Docs/README in English, no personal data.
+- License: AGPL v3. Credits in the README: "Aldemaro Campos and Chico". The
+  image carries `LICENSE` and `README.md` at `/srv/forage/`; keep the
+  re-include rules in `.dockerignore` when you touch it.
 - Credits in the README follow the project convention.
 - Semantic versioning. Shipping a feature does not by itself change the
   version: releases are cut deliberately. Releasing = bump `app/__init__.py`,
