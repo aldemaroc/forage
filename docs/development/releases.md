@@ -29,9 +29,10 @@ on every `v*` tag push and refuses to build when the tag does not match
    - the exact version (`1.4.0`) for pinning
 4. **GitHub Release** with generated notes, the image reference, an
    ephemeral `docker run` smoke command, and the files a client actually
-   needs at that version: `config.example.yaml`, `.env.example` and
-   `docker-compose.yml`. Downloading them from the release is how you get a
-   compose and a config that match the image, without cloning the repo.
+   needs at that version: `config.example.yaml`, `env.example` (the repo's
+   `.env.example`, attached without the leading dot) and `docker-compose.yml`.
+   Downloading them from the release is how you get a compose and a config
+   that match the image, without cloning the repo.
 5. **`forage-mcp` binaries** (job `mcp-binaries`, after the release exists):
    static builds with `CGO_ENABLED=0` for Linux and Windows on amd64 and
    arm64 (`forage-mcp-linux-amd64`, `forage-mcp-linux-arm64`,

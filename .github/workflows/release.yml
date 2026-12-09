@@ -142,13 +142,19 @@ jobs:
             docker push "$tag"
           done <<< "${{ steps.meta.outputs.tags }}"
 
+      - name: Stage release assets
+        # action-gh-release renames a leading-dot asset (`.env.example` lands
+        # as `default.env.example`), so the copy attached to the release is
+        # named without the dot.
+        run: cp .env.example env.example
+
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
             config.example.yaml
-            .env.example
+            env.example
             docker-compose.yml
           body: |
             Container image: `${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}`
