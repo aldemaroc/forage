@@ -1,6 +1,7 @@
-"""Forage: self-hosted web search & extract service for Hermes.
+"""Forage: self-hosted web search and extraction backend for AI agents.
 
-Phase 3: /search (SearXNG) + /extract (hybrid static -> browser).
+Native API: /search (own SERP engines or SearXNG) + /extract (hybrid static
+to browser), plus Firecrawl/SearXNG compatibility layers and an MCP endpoint.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ if __name__ == "__main__":
     _pathlib.Path(_mp_dir).mkdir(parents=True, exist_ok=True)
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -52,6 +53,7 @@ from .display import ensure_display, stop_display
 from .extract import extract_url
 from .netguard import TargetBlocked
 from .firecrawl import API_PREFIXES, build_firecrawl_routers
+from .mcp import mcp_endpoint
 from .searxng import search_searxng
 from .searxng_compat import build_searxng_router
 from .serp import search_forage
@@ -227,11 +229,12 @@ app = FastAPI(
     title="Forage",
     version=__version__,
     description=(
-        "Self-hosted web search & extract service for Hermes, with a "
-        "Firecrawl-compatible API served under every prefix in "
-        "app.firecrawl.API_PREFIXES (POST /v1/scrape, POST /v1/search, and the "
-        "same routes under /v2, where /v2/search uses Firecrawl v2's grouped "
-        "{'web': [...]} data envelope)."
+        "Self-hosted web search and extraction backend for AI agents: native "
+        "search/extract, a Firecrawl-compatible API served under every prefix "
+        "in app.firecrawl.API_PREFIXES (POST /v1/scrape, POST /v1/search, and "
+        "the same routes under /v2, where /v2/search uses Firecrawl v2's "
+        "grouped {'web': [...]} data envelope), a SearXNG-compatible search, "
+        "and an MCP endpoint at POST /mcp."
     ),
     lifespan=lifespan,
 )
@@ -787,9 +790,57 @@ for firecrawl_router in build_firecrawl_routers(
 # query parameters and JSON envelope, over the same run_search (same engines,
 # same browser, same caches). Clients that only speak SearXNG as a search
 # provider can point their instance URL at Forage. The native POST /search
-# keeps its Hermes-shaped contract. See docs/SEARXNG-API.md.
+# keeps its Hermes-shaped contract. See docs/api/searxng.md.
 app.include_router(build_searxng_router(run_search=run_search, config=config))
 logger.info("Mounting SearXNG-compatible API at GET /search and GET /")
+
+
+def _health_payload() -> dict:
+    return {
+        "status": "ok",
+        "service": "forage",
+        "version": __version__,
+        "config_source": config.source_path,
+        "browser_engine": config.browser.engine,
+        "search_provider": config.search.provider,
+        "firecrawl_prefixes": list(API_PREFIXES),
+        "search_browser": {
+            "mode": "cdp" if (config.browser.search.cdp_url or config.browser.cdp_url) else
+                    ("local" if config.browser.search.local else "disabled"),
+            "engine": config.browser.search.engine,
+            "headless": config.browser.search.headless,
+        },
+        "cache": {
+            "enabled": config.cache.enabled,
+            "max_entries": config.cache.max_entries,
+            "search": {
+                "enabled": config.cache.search.enabled,
+                "ttl": config.cache.search.ttl,
+            },
+            "extract": {
+                "enabled": config.cache.extract.enabled,
+                "ttl": config.cache.extract.ttl,
+            },
+        },
+    }
+
+
+@app.post("/mcp", include_in_schema=False)
+async def mcp(
+    request: Request,
+    _auth: None = Depends(require_auth),
+) -> Response:
+    """Model Context Protocol endpoint (Streamable HTTP, stateless JSON).
+
+    Same auth as every other route; tools dispatch to ``run_search`` and
+    ``run_extract`` in-process, so cache and timeouts match REST exactly.
+    """
+    return await mcp_endpoint(
+        request,
+        run_search=run_search,
+        run_extract=run_extract,
+        health_payload=_health_payload,
+    )
 
 
 if __name__ == "__main__":
