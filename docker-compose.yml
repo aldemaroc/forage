@@ -2,8 +2,9 @@ services:
   forage:
     # Always the published image: `docker compose pull && docker compose up -d`
     # follows the newest release. There is no `build:` on purpose, so a local
-    # build can never take over this tag.
-    image: ghcr.io/aldemaroc/forage:latest
+    # build can never take over this tag. Pin with FORAGE_VERSION in .env
+    # (for example FORAGE_VERSION=1.4.0) to stop following `latest`.
+    image: ghcr.io/aldemaroc/forage:${FORAGE_VERSION:-latest}
     container_name: forage
     restart: always
     # PID 1 = docker-init (tini), not the python app: every /search launches a
@@ -48,4 +49,4 @@ services:
 #
 # SearXNG is opt-in (`search.provider: searxng`). Forage then has to reach that
 # container, which means joining the SearXNG network: see "Using SearXNG" in
-# docs/SEARXNG.md for the two-line docker-compose.override.yml that does it.
+# docs/integrations/searxng-setup.md for the two-line docker-compose.override.yml that does it.

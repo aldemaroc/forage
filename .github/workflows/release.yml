@@ -93,12 +93,11 @@ jobs:
             type=semver,pattern={{major}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
-      - name: Build and push
+      - name: Build the image (no push yet)
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
-          platforms: ${{ env.PLATFORMS }}
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -108,10 +107,49 @@ jobs:
           provenance: false
           sbom: false
 
+      - name: Smoke test the built image
+        run: |
+          image=$(echo "${{ steps.meta.outputs.tags }}" | head -n1)
+          echo "smoke testing $image"
+          docker run -d --name forage-smoke --init -p 127.0.0.1:3672:3672 "$image"
+          healthy=0
+          for _ in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3672/health || true)
+            if [ "$code" = "200" ]; then healthy=1; break; fi
+            sleep 3
+          done
+          mcp=$(curl -s -X POST http://127.0.0.1:3672/mcp \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"release-smoke","version":"0"}}}' || true)
+          echo "health=$healthy"
+          echo "mcp=${mcp:0:200}"
+          docker logs --tail 40 forage-smoke || true
+          docker rm -f forage-smoke
+          if [ "$healthy" != "1" ]; then
+            echo "::error::the built image never answered GET /health"
+            exit 1
+          fi
+          case "$mcp" in
+            *'"serverInfo"'*) echo "MCP endpoint answered" ;;
+            *) echo "::error::the built image did not answer POST /mcp"; exit 1 ;;
+          esac
+
+      - name: Push the image
+        run: |
+          while read -r tag; do
+            [ -z "$tag" ] && continue
+            docker push "$tag"
+          done <<< "${{ steps.meta.outputs.tags }}"
+
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          files: |
+            config.example.yaml
+            .env.example
+            docker-compose.yml
           body: |
             Container image: `${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}`
 
@@ -126,4 +164,48 @@ jobs:
             curl http://localhost:3672/health
             ```
 
-            Building from source stays the same: `docker compose up -d --build`.
+            MCP stdio proxy binaries for this release are attached to the
+            GitHub Release (Linux/Windows, amd64/arm64) with `SHA256SUMS.txt`.
+            Clients that can connect by URL should use `POST /mcp` on the
+            service instead; see `docs/integrations/mcp.md`.
+
+            Building from source: `docker build -t forage:local .` (the shipped
+            compose has no `build:` section on purpose).
+
+  mcp-binaries:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: mcp/go.mod
+          cache-dependency-path: mcp/go.mod
+
+      - name: Build forage-mcp for every target
+        working-directory: mcp
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          LDFLAGS="-s -w -X main.version=${VERSION}"
+          GOOS=linux   GOARCH=amd64 go build -ldflags "$LDFLAGS" -o forage-mcp-linux-amd64 .
+          GOOS=linux   GOARCH=arm64 go build -ldflags "$LDFLAGS" -o forage-mcp-linux-arm64 .
+          GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o forage-mcp-windows-amd64.exe .
+          GOOS=windows GOARCH=arm64 go build -ldflags "$LDFLAGS" -o forage-mcp-windows-arm64.exe .
+          sha256sum forage-mcp-linux-amd64 forage-mcp-linux-arm64 forage-mcp-windows-amd64.exe forage-mcp-windows-arm64.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attach binaries to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            mcp/forage-mcp-linux-amd64
+            mcp/forage-mcp-linux-arm64
+            mcp/forage-mcp-windows-amd64.exe
+            mcp/forage-mcp-windows-arm64.exe
+            mcp/SHA256SUMS.txt
