@@ -5,7 +5,80 @@ Notable changes per release. The format follows
 [semantic versioning](https://semver.org/): releases before 1.0.0 were the
 testing phase, and their history lives in the commit log.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-09
+
+### Added
+
+- **MCP support, endpoint and stdio binary.** `POST /mcp` serves the Model
+  Context Protocol over Streamable HTTP (stateless JSON) with three tools:
+  `forage_health`, `forage_search` and `forage_extract`, dispatched in-process
+  to the same search/extract paths as the REST API (same caches, same auth,
+  same per-URL error behavior). The `forage-mcp` binary in `mcp/` is a thin
+  stdio proxy to that endpoint for harnesses that launch a local server
+  process; releases attach static builds for Linux and Windows on amd64 and
+  arm64 with `SHA256SUMS.txt`. Both transports share the REST Bearer key
+  (`auth.enabled` / `FORAGE_API_KEYS`). See `docs/integrations/mcp.md`.
+
+### Changed
+
+- **Documentation restructured.** The README is now a short
+  getting-started page; the full reference lives under `docs/` (configuration
+  in detail, native/Firecrawl/SearXNG APIs, integrations including MCP,
+  operations, development), indexed from `docs/index.md`. Positioning
+  changed: Forage is its own search and extraction backend for AI agents;
+  Firecrawl and SearXNG are compatible interfaces, not the product identity.
+- The FastAPI app description, package docstring and image label were
+  updated to match (no API behavior change).
+
+### Fixed
+
+- **A config file from a newer revision no longer aborts startup (issue
+  #22).** Loading merged the YAML over the defaults and passed each section
+  straight to its dataclass, so any key the running image did not know
+  (`server.max_inflight` and `extract.max_download_bytes` were added after
+  1.3.1) killed the process with `TypeError: unexpected keyword argument`.
+  Unknown keys and unknown top-level sections are now dropped with a warning
+  naming the key, and the built-in default applies; invalid values for known
+  keys still fail loudly. `python -m app.config` prints the effective
+  configuration (file plus every default) so a mismatched file is easy to
+  inspect without editing it.
+- **PySocks added to the pinned dependencies.** `trafilatura` imports
+  `urllib3.contrib.socks`, which printed a `DependencyWarning` on every
+  container start when PySocks was missing. Cosmetic, but it made users read
+  the logs as a dependency failure.
+- Stale documentation claims corrected during the rewrite: Firecrawl is
+  served under `/v1` **and** `/v2` (v2 search uses the grouped envelope);
+  version examples no longer pin `1.2.0`; the shipped compose has no
+  `build:` section (the old "up -d --build" claim was wrong); extract cache
+  defaults are now stated in all three layers (built-in disabled/3600,
+  example enabled/60, operator config wins); the Hermes verify snippet no
+  longer contains a placeholder `curl ...`; the `chrome-local` search-chain
+  example now matches the code (only playwright/patchright are honored
+  per-search; CDP is configured whole via `browser.search.cdp_url`);
+  `server.max_inflight` and `extract.max_download_bytes` are documented;
+  en-dash placeholders in the metrics tables were removed.
+- 24 commits since 1.3.1 hardened the service without doc coverage; they
+  are now reflected in the configuration and behavior docs:
+  - In-flight cap with fast `503` (`server.max_inflight`, default 64/worker).
+  - Download cap of 128 MiB (`extract.max_download_bytes`); response bodies
+    are streamed and counted, not buffered unbounded.
+  - RFC 9309 `robots.txt` handling on every extraction path when
+    `extract.respect_robots` is on (most-specific group, longest rule,
+    allow-on-tie; 1 h cache, 60 s for failures, 4xx means no restrictions).
+  - `Retry-After` honored within the request budget on transient static
+    failures; beyond the budget the rate limit is reported instead.
+  - HTTP 401 from a target page no longer falls back to the browser.
+  - SearXNG provider now uses an async HTTP client.
+  - Search/extract cache keys are JSON with field boundaries; search keys
+    keep the requested engine order.
+  - Stealth guards cover the WebGL renderer and UA-CH brands per page; the
+    browser UA claims the Chrome version the engine actually runs.
+  - Metrics: per-engine state bounded with LRU eviction; extraction methods
+    whitelisted; search observations count web results, not envelope keys.
+  - Request log appends and rotation are serialized across workers with a
+    file lock.
+  - Direct dependencies pinned; CI gates on ruff bug-bearing rules and the
+    test suite before release builds.
 
 ## [1.3.1] - 2026-11-29
 
@@ -143,7 +216,7 @@ testing phase, and their history lives in the commit log.
   endpoint answers `404 open metrics is disabled`. Labels come from closed sets
   only (route templates, not URLs), and prometheus_client runs in multiprocess
   mode so counters merge across `server.workers` instead of each worker
-  reporting only its own. See `docs/METRICS.md`.
+  reporting only its own. See `docs/operations/metrics.md`.
 - **Idle release (`browser.close_pages_when_idle` and
   `browser.session_idle_timeout`).** The scrapling page pool kept up to
   `max_instances` tabs per worker warm between renders, and every warm tab
@@ -233,7 +306,7 @@ path alive over weeks of uptime.
   disabled), `general` category, page 1, `time_range`/`safesearch` accepted and
   ignored; `engine`, `engines` and `score` are derived from the search and
   documented as approximations. Native `POST /search` is untouched. Contract,
-  approximations and the LibreChat recipe: `docs/SEARXNG-API.md`.
+  approximations and the LibreChat recipe: `docs/api/searxng.md`.
 
 - **The shared scrapling session is recycled on a budget**
   (`browser.session_max_renders`, default 200 renders, and
@@ -242,7 +315,8 @@ path alive over weeks of uptime.
   deferred while other renders are in flight so it never breaks them, and it
   costs well under a second.
 - `browser.render_timeout_grace`, `browser.session_max_renders` and
-  `browser.session_max_age` in `docs/CONFIG.md` and `config.example.yaml`.
+  `browser.session_max_age` in `docs/configuration/browser.md` and
+  `config.example.yaml`.
 
 ## [1.0.1] - 2026-09-24
 
@@ -287,7 +361,7 @@ image are now considered stable.
   `POST /v1/search` speaks the v1 search shape as well. Formats served:
   `markdown` (default), `html`, `rawHtml`; every other Firecrawl option is
   accepted, ignored, and reported in `data.warning`. See
-  [docs/FIRECRAWL.md](docs/FIRECRAWL.md).
+  `docs/api/firecrawl.md`.
 - **Published container images**: pushing a `v*` tag builds the image and
   publishes it to `ghcr.io/aldemaroc/forage`, then opens the GitHub Release
   with generated notes (`.github/workflows/release.yml`). Tags follow the
@@ -321,13 +395,12 @@ image are now considered stable.
   `scrapling` (strongest anti-bot). A config that sets neither key behaves like
   `config.example.yaml`. The extract engine only applies to pages that already
   need a render, so nothing gets slower by default.
-- **`docker-compose.yml` now references the published image**
-  (`ghcr.io/aldemaroc/forage:1.0.0`). `build: .` still builds locally and
-  compose tags that build with the same name.
 - **No external network by default**: the compose no longer joins
   `searxng_default`, so the stack runs on its own. SearXNG is opt-in and now
   needs a `docker-compose.override.yml` joining that network, shown in
-  [docs/SEARXNG.md](docs/SEARXNG.md).
+  `docs/integrations/searxng-setup.md`.
+- **`docker-compose.yml` references the published image** with no `build:`
+  section, so a local source build can never take over the published tag.
 
 ### Removed
 
@@ -343,7 +416,7 @@ cd forage
 git pull
 # a local build keeps working; drop the old local image name
 docker rmi forage:0.9.0 2>/dev/null || true
-docker compose up -d --build
+docker build -t forage:local .
 curl http://localhost:3672/health     # → "version":"1.0.0"
 ```
 
@@ -352,7 +425,7 @@ defaults. If it does not set `extract.engine`/`browser.engine`, extraction now
 runs `readability` + `scrapling`, the same pair `config.example.yaml` ships.
 
 If you search through SearXNG (`search.provider: searxng`), add the override
-file from [docs/SEARXNG.md](docs/SEARXNG.md) **before** recreating the
+file from `docs/integrations/searxng-setup.md` **before** recreating the
 container: the compose no longer joins the SearXNG network on its own.
 `browser.search.headless` defaults to `false` (headful), which is what makes
 the own-SERP engines usable against Google; the Xvfb display is started by the

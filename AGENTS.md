@@ -21,21 +21,32 @@ Single Python service (FastAPI + uvicorn), one container. Modules in `app/`:
 
 | Module | Responsibility |
 |---|---|
-| `main.py` | FastAPI app, native endpoints, service functions (`run_search`/`run_extract`), pool lifespan, auth dependency |
-| `config.py` | YAML loader: defaults -> deep merge -> validation; typed dataclasses |
+| `main.py` | FastAPI app, native endpoints, service functions (`run_search`/`run_extract`), pool lifespan, auth dependency, `/mcp` mount |
+| `config.py` | YAML loader: defaults -> deep merge -> validation; typed dataclasses; unknown keys ignored with a warning; `python -m app.config` prints the effective config |
 | `cache.py` | Thread-safe TTL LRU cache (search and extract), `clear()` for purge |
-| `searxng.py` | SearXNG client (`/search?format=json`) -> Hermes envelope |
-| `serp.py` | Own SERP engines (provider=forage): render + DOM parse per search engine |
+| `searxng.py` | SearXNG client (`/search?format=json`) -> native envelope |
+| `serp.py` | Own SERP engines (provider=forage): render + DOM parse per search engine, URL recovery |
 | `extract.py` | Hybrid extraction heuristic (static -> browser), SPA/challenge detection |
 | `browser.py` | In-process Chromium pool (playwright/patchright) OR single Scrapling session; semaphore, cleanup, page_action; `SearchBrowser` for SERP renders |
 | `display.py` | Virtual display (Xvfb) for a headful browser: start on demand, reuse, stale-lock recovery |
-| `firecrawl.py` | Firecrawl compatibility layer: `POST /v1/scrape`, `POST /v1/search` on top of `run_extract`/`run_search` |
+| `firecrawl.py` | Firecrawl compatibility layer: `/scrape` and `/search` under every prefix in `API_PREFIXES` (`/v1`, `/v2`) on top of `run_extract`/`run_search` |
+| `searxng_compat.py` | SearXNG-compatible read API: `GET /search` and `GET /` in SearXNG's envelope |
+| `mcp.py` | MCP endpoint (`POST /mcp`): JSON-RPC `initialize`/`ping`/`tools/list`/`tools/call` over `run_search`/`run_extract` |
 | `documents.py` | PDF/docx/xlsx/pptx/rtf extraction from raw bytes (never through the browser) |
+| `metrics.py` | Prometheus exposition (multiprocess merge) plus the SearXNG engine series |
+| `reqlog.py` | Append-only JSONL request log behind `GET /admin/requests` |
+| `netguard.py` | Outbound target policy and capped, checked downloads |
+| `proctree.py` | Browser session kill-by-session plus the supervisor janitor |
 | `auth.py` | Bearer API keys (env `FORAGE_API_KEYS`), constant-time comparison |
 
-API: `GET /health`, `POST /search`, `POST /extract`,
-`POST /admin/cache/purge`, plus the Firecrawl-compatible `POST /v1/scrape` and
-`POST /v1/search`.
+API: `GET /health`, `POST /search`, `POST /extract`, `POST /mcp`,
+`GET /metrics`, `GET /admin/metrics`, `POST /admin/cache/purge`,
+`GET /admin/requests`, `GET /search` and `GET /` (SearXNG-compatible), plus
+the Firecrawl-compatible `/v1/scrape`, `/v1/search`, `/v2/scrape` and
+`/v2/search`.
+
+The `mcp/` Go module is a stdio proxy that forwards JSON-RPC lines to
+`POST /mcp`. It holds no tool logic: keep it that way.
 
 ## Core design decisions (do not reverse without a strong reason)
 
@@ -123,12 +134,35 @@ API: `GET /health`, `POST /search`, `POST /extract`,
   unsupported format (`json`, `summary`, `screenshot`, `links`, `actions`):
   the docs page says what is not implemented and why.
 - Firecrawl v1 `/search` returns `data` as an ARRAY; v2 returns an object.
-  Forage speaks v1.
+  Forage serves both prefixes from one implementation: the prefix selects the
+  envelope, never the behavior. `/scrape` is identical on both.
+
+### MCP endpoint (`app/mcp.py`)
+
+- `POST /mcp` speaks MCP over Streamable HTTP in stateless JSON mode: one
+  JSON-RPC request per call, one JSON response, `202` for notifications. No
+  session, no SSE stream, no server-initiated messages.
+- Methods: `initialize` (protocol negotiation over 2025-06-18 / 2025-03-26 /
+  2024-11-05), `ping`, `tools/list`, `tools/call`. Unknown method `-32601`,
+  unknown tool `-32602`, malformed body `400` + `-32700`.
+- Three tools only: `forage_health`, `forage_search`, `forage_extract`. They
+  dispatch in-process to `run_search`/`run_extract`, so cache identity, auth
+  and per-URL errors match REST exactly. Never reimplement extraction there.
+- Limits are lower than REST on purpose (`limit` max 20, `urls` max 5) so an
+  agent loop cannot fan out unbounded work in one call.
+- No admin tools, no resources, no prompts. The API key is a header, never a
+  tool argument, and is never logged.
+- The Go binary in `mcp/` is a dumb proxy to this endpoint; tool logic belongs
+  on the server.
 
 ## Configuration
 
 All options live in `config.yaml` (instance) / `config.example.yaml` (repo).
-Full reference: `docs/CONFIG.md`.
+Full reference: `docs/configuration/index.md`.
+
+Unknown keys and sections are dropped with a warning at load (a config from a
+newer revision must not stop the boot); invalid values for known keys still
+fail. `python -m app.config` prints the effective configuration.
 
 ### Domain overrides (`extract.domain_overrides`, since 0.8.0)
 
@@ -299,12 +333,15 @@ x.com = browser; a Cloudflare-protected page = browser + challenge handling.
 
 ## Docs map
 
-- `README.md` - what it is, quickstart, API reference
+- `README.md` - what it is, quickstart, entry-point table, docs index
 - `CHANGELOG.md` - notable changes per release (Keep a Changelog)
-- `docs/CONFIG.md` - every config key
-- `docs/FIRECRAWL.md` - Firecrawl compatibility: mappings, error codes, non-goals
-- `docs/CHROME_LOCAL.md` - host desktop Chrome engine (chrome-local) setup and pitfalls
-- `docs/SEARXNG.md` - optional SearXNG setup and how to join its docker network
-- `docs/HERMES.md` - integration with the Hermes agent
-- `config.example.yaml` - default configuration (keep in sync with CONFIG.md)
-- `.github/workflows/release.yml` - tag -> GHCR image + GitHub Release
+- `docs/index.md` - documentation map (start here)
+- `docs/getting-started.md` - install paths, pinning, first checks
+- `docs/configuration/` - every config key, one page per section, plus env vars
+- `docs/api/` - native API, Firecrawl, SearXNG compatibility, extraction flow, search internals
+- `docs/integrations/` - MCP, Hermes plugin, SearXNG setup, LibreChat
+- `docs/operations/` - metrics, chrome-local, troubleshooting
+- `docs/development/` - contributing, releases, agent notes
+- `config.example.yaml` - default configuration (keep in sync with `docs/configuration/`)
+- `mcp/README.md` - the stdio proxy (build, env vars, generic client config)
+- `.github/workflows/release.yml` - tag -> GHCR image, release assets, MCP binaries

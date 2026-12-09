@@ -3,7 +3,7 @@
 # Copy to config.yaml and adjust for your instance.
 # Secrets NEVER go here: use env vars (e.g. FORAGE_API_KEYS).
 # Reload: docker compose restart
-# See docs/CONFIG.md for the full reference.
+# See docs/configuration/index.md for the full reference.
 # ============================================================
 
 # --- Server -------------------------------------------------
@@ -30,7 +30,7 @@ cache:
     ttl: 60                # seconds (1 min)
 
 # --- Search (SearXNG) ----------------------------------------
-# Point this at your SearXNG instance. See docs/SEARXNG.md for setup.
+# Point this at your SearXNG instance. See docs/integrations/searxng-setup.md for setup.
 search:
   searxng_url: http://searxng:8080   # service name on the shared docker network;
                                      # only used when provider=searxng
@@ -221,7 +221,7 @@ browser:
                            # "playwright" (vanilla), "patchright" (anti-detection fork, same
                            # API), "obscura" (experimental Rust/V8 via CDP) or
                            # "chrome-local" (host desktop Chrome over CDP; see
-                           # docs/CHROME_LOCAL.md for the host relay setup)
+                           # docs/operations/chrome-local.md for the host relay setup)
   # cdp_url: "http://172.20.0.1:9222"   # required for engine=chrome-local (or obscura)
   # Per-search-engine browser overrides (provider=forage only). Map a search
   # engine to a browser engine OR an ordered fallback chain (list): if the

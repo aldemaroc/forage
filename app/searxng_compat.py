@@ -17,7 +17,7 @@ What is emulated is the READ path only:
   form-encoded POST is deliberately not implemented, because the route already
   has a different meaning here.
 
-Deliberate gaps, all documented in ``docs/SEARXNG-API.md``:
+Deliberate gaps, all documented in ``docs/api/searxng.md``:
 
 - ``categories``: ``general`` only. Forage has no image/video/news/map engine,
   so a request for another category gets an empty result set instead of

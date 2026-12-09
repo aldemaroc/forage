@@ -26,7 +26,7 @@ pool, the document handling and both caches all live in ``app.main`` and are
 injected here as the two service callables. Switching
 ``Firecrawl client -> Forage`` is a base URL change, not a code change.
 
-Contract summary (full matrix in ``docs/FIRECRAWL.md``):
+Contract summary (full matrix in ``docs/api/firecrawl.md``):
 
 - Success: ``{"success": true, "data": {..., "metadata": {...}}}``.
 - Failure: ``{"success": false, "code": <Firecrawl error code>, "error": msg}``.
