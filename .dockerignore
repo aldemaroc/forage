@@ -5,8 +5,12 @@
 config.yaml
 docs
 plugins
-README.md
-LICENSE
+# Markdown is not part of the runtime image, except the files the image
+# carries on purpose for licensing and attribution.
 *.md
+!README.md
 __pycache__
 *.pyc
+
+# The image ships the license text and the README (see the Dockerfile).
+!LICENSE

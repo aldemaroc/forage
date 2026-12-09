@@ -165,6 +165,8 @@ working in the repo should read [AGENTS.md](AGENTS.md) first.
 
 ## License
 
-[GNU AGPL v3](LICENSE). © 2026 Aldemaro Campos.
+[GNU AGPL v3](LICENSE). © 2026 Aldemaro Campos. The container image also
+carries this license text and the README at `/srv/forage/`, so a pulled image
+is never without its terms.
 
 Developed by **Aldemaro Campos and Chico** 🐔

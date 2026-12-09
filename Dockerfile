@@ -29,6 +29,11 @@ COPY tests/ tests/
 # Factory-default config (users override via bind mount in compose)
 COPY config.example.yaml /etc/forage/config.yaml
 
+# License and attribution travel with the image: the AGPL asks anyone who
+# receives the program to be able to get its terms, and someone pulling the
+# image never sees the repository.
+COPY LICENSE README.md /srv/forage/
+
 ENV FORAGE_CONFIG=/etc/forage/config.yaml
 
 EXPOSE 3672
