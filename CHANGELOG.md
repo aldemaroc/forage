@@ -5,6 +5,18 @@ Notable changes per release. The format follows
 [semantic versioning](https://semver.org/): releases before 1.0.0 were the
 testing phase, and their history lives in the commit log.
 
+## [1.4.1] - 2026-12-09
+
+### Changed
+
+- **License changed from GPL-3.0 to AGPL-3.0.** GPLv3 only requires sharing
+  changes when the software is distributed; the AGPL closes the network gap,
+  so an instance hosted as a service for third parties must also offer its
+  modified source. Self-hosted personal use is unaffected. This matches the
+  surrounding ecosystem (Firecrawl, SearXNG, Immich, Grafana, Nextcloud are
+  AGPL-3.0). `LICENSE`, the README badge and footer, the image label and the
+  contributor notes were updated. No code changed.
+
 ## [1.4.0] - 2026-12-09
 
 ### Added

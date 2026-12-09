@@ -4,7 +4,7 @@
 
 **Search and extraction backend for AI agents.**
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE) [![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg)](#quick-start) [![Python](https://img.shields.io/badge/Python-3.12-3776AB.svg)](app/)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE) [![Docker](https://img.shields.io/badge/Docker-ready-2496ED.svg)](#quick-start) [![Python](https://img.shields.io/badge/Python-3.12-3776AB.svg)](app/)
 
 </div>
 
@@ -165,6 +165,6 @@ working in the repo should read [AGENTS.md](AGENTS.md) first.
 
 ## License
 
-[GPL v3](LICENSE). © 2026 Aldemaro Campos.
+[GNU AGPL v3](LICENSE). © 2026 Aldemaro Campos.
 
 Developed by **Aldemaro Campos and Chico** 🐔

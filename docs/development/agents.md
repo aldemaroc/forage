@@ -125,7 +125,9 @@ The `mcp/` Go module is a stdio proxy: it forwards JSON-RPC lines to
 
 ## Conventions
 
-- License: GPL v3. Credits in the README: "Aldemaro Campos and Chico".
+- License: AGPL v3, chosen so an instance hosted as a service must share its
+  modifications (the GPLv3 network gap). Credits in the README:
+  "Aldemaro Campos and Chico".
 - Semantic versioning; releases are deliberate (see [Releases](releases.md)).
   The workflow refuses a tag that does not match `app/__init__.py`.
 - Keep commits consolidated: one commit per coherent change.

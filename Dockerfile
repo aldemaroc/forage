@@ -4,7 +4,7 @@ LABEL org.opencontainers.image.title="Forage" \
       org.opencontainers.image.description="Self-hosted web search and extraction backend for AI agents: native API, Firecrawl and SearXNG compatible routes, and an MCP endpoint" \
       org.opencontainers.image.source="https://github.com/aldemaroc/forage" \
       org.opencontainers.image.url="https://github.com/aldemaroc/forage" \
-      org.opencontainers.image.licenses="GPL-3.0-or-later"
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 WORKDIR /srv/forage
 
