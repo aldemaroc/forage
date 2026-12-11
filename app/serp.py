@@ -254,9 +254,18 @@ def _result(title: str, url: str, description: str, source: str, token: str = ""
 
 
 def _build_google_url(query: str, language: str, limit: int) -> str:
+    """Google's own ``Web`` tab (``udm=web``) instead of the default ``Tudo`` tab.
+
+    The AI-first ``Tudo`` tab answers an operator query (``site:``, and friends)
+    with a page whose web list Google itself renders as zero results: the SERP
+    says ``Aproximadamente 0 resultados`` and carries only an images carousel,
+    even for a query the Web tab answers with thousands of hits. Since this
+    parser reads organic results only, the Web tab is the tab to ask for.
+    Measured 11/12/2026: same query, ``Tudo`` = 0 organic, ``udm=web`` = 10/10.
+    """
     return (
         "https://www.google.com/search"
-        f"?q={quote(query)}&hl={language}&num={min(limit, PAGE_SIZE)}"
+        f"?q={quote(query)}&hl={language}&num={min(limit, PAGE_SIZE)}&udm=web"
     )
 
 
@@ -606,10 +615,48 @@ def _dedupe_key(result: Dict[str, Any]) -> Tuple[str, str]:
     return (url, str(result.get("title", "")))
 
 
+def _site_terms(query: str) -> List[str]:
+    """Domains named by ``site:`` operators in the query, lowercased.
+
+    ``site:example.com``, ``site:"example.com"`` and ``site:example.com/docs``
+    are all accepted; anything after a ``/`` becomes a path prefix.
+    """
+    terms: List[str] = []
+    for match in re.finditer(r'\bsite:\s*"?([^\s"]+)', query, re.IGNORECASE):
+        term = match.group(1).lower().strip().rstrip("/")
+        if term:
+            terms.append(term)
+    return terms
+
+
+def _site_matches(url: str, terms: List[str]) -> bool:
+    """True when the result URL belongs to (a subdomain of) one of ``terms``.
+
+    A ``site:`` query is a filter, not a hint: an engine that answers it with
+    unrelated hosts produced results the caller did not ask for. Enforced here
+    because the engines are not equally strict about the operator (measured
+    11/12/2026: DuckDuckGo 10/10 on-site, Google's default tab 0 results,
+    Bing 2/10 on-site with the filter plainly ignored).
+    """
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not host:
+        return False
+    path = (parts.path or "/").lstrip("/").lower()
+    for term in terms:
+        domain, _, prefix = term.partition("/")
+        if not domain:
+            continue
+        if host != domain and not host.endswith("." + domain):
+            continue
+        if not prefix or path.startswith(prefix.strip("/")):
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
-
 
 async def _apply_redirect_resolution(
     config: Any,
@@ -825,8 +872,19 @@ async def search_forage(
     seen_keys: set = set()
     statuses: Dict[str, Dict[str, Any]] = {}
     unresolved: Dict[str, int] = {}
+    site_terms = _site_terms(query)
+    off_site: Dict[str, int] = {}
 
     def _ingest(batch: List[Dict[str, Any]], engine_name: str) -> None:
+        if site_terms:
+            kept = [r for r in batch if _site_matches(str(r.get("url", "")), site_terms)]
+            if len(kept) != len(batch):
+                off_site[engine_name] = off_site.get(engine_name, 0) + len(batch) - len(kept)
+                logger.info(
+                    "site: filter dropped %d of %d results from %s (query=%r)",
+                    len(batch) - len(kept), len(batch), engine_name, query,
+                )
+            batch = kept
         for r in batch:
             key = _dedupe_key(r)
             if not key[0] or key in seen_keys:
@@ -895,6 +953,7 @@ async def search_forage(
             **({"error_type": s["error_type"]} if s.get("error_type") else {}),
             **({"error": s["error"]} if s.get("error") else {}),
             **({"url_fallback": unresolved[name]} if unresolved.get(name) else {}),
+            **({"off_site": off_site[name]} if off_site.get(name) else {}),
         }
         for name, s in statuses.items()
     }
