@@ -5,6 +5,24 @@ Notable changes per release. The format follows
 [semantic versioning](https://semver.org/): releases before 1.0.0 were the
 testing phase, and their history lives in the commit log.
 
+## [1.4.2] - 2026-12-11
+
+### Fixed
+
+- **`site:` queries came back empty (Google) or from the wrong site (Bing).**
+  With an operator in the query, Google's default "Tudo" tab answers with a SERP
+  that carries zero organic results ("Aproximadamente 0 resultados") plus an
+  images carousel, so `provider: forage` reported an empty result set while the
+  same query on the Web tab had thousands of hits. Google requests now carry
+  `udm=web`, the tab the parser reads: same query measured at 0 organic results
+  before and 10/10 on-site after, and a query without an operator goes from 7 to
+  10 results without leaking the "Modo IA" answer block as a result. Bing
+  silently ignores the `site:` operator on some queries (2/10 results on-site,
+  unrelated hosts mixed in) while still reporting `ok`; results whose host is
+  not named by a `site:` operator are now dropped, subdomains count, and
+  `site:host/path` keeps the path prefix. The engine summary reports the
+  dropped count as `off_site`.
+
 ## [1.4.1] - 2026-12-09
 
 ### Changed
