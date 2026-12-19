@@ -724,7 +724,7 @@ async def _apply_redirect_resolution(
         except Exception as exc:  # noqa: BLE001 (a resolver bug must not kill the search)
             logger.warning("URL resolution failed, keeping the breadcrumb fallback: %s", exc)
             via_browser = []
-        for slot, value in zip(missing, via_browser):
+        for slot, value in zip(missing, via_browser, strict=False):
             resolved[slot] = value
     # Second stage: the engine throttles the redirect endpoint after a handful of
     # hops, but a real navigation still lands. It costs a committed navigation
