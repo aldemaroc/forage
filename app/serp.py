@@ -47,6 +47,7 @@ from urllib.parse import parse_qs, quote, quote_plus, unquote, urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 from . import metrics
+from .browser import resolve_tokens_stateless
 from .config import ForageConfig
 
 logger = logging.getLogger(__name__)
@@ -609,7 +610,10 @@ def _dedupe_key(result: Dict[str, Any]) -> Tuple[str, str]:
     """
     url = _normalize_url(str(result.get("url", "")))
     if not url:
-        return ("", "")
+        # No URL at all: the engine hid it behind a token that did not resolve.
+        # The title is the only identity available, and without it every such
+        # result collapses into the same empty key and all but the first vanish.
+        return ("", str(result.get("title", "")).strip().casefold())
     if result.get("url_source") in ("href", "resolved"):
         return (url, "")
     return (url, str(result.get("title", "")))
@@ -683,20 +687,45 @@ async def _apply_redirect_resolution(
         for result in pending:
             result.pop("resolve", None)
             result.pop("resolve_referer", None)
+            if not str(result.get("url") or "").strip():
+                result["url_source"] = "unresolved"
         return 0
     targets = [str(result["resolve"]) for result in pending]
     timeout = getattr(config.search, "resolve_timeout", 8)
     budget = getattr(config.search, "resolve_budget", 15)
     deadline = time.monotonic() + max(1, budget)
+
+    # Stage 1: cookie-less. The token endpoint throttles the browser session
+    # after a handful of hops (measured 1-3 of 10 resolved, worse with a bigger
+    # budget), while the same tokens resolve 10/10 without the session cookies.
+    resolved: List[Optional[str]] = [None] * len(targets)
     try:
-        resolved = list(
-            await browser.resolve_redirects(
-                targets, referer=referer, timeout=timeout, budget=budget
-            )
+        stateless = await resolve_tokens_stateless(
+            targets, timeout=timeout, budget=min(float(budget), 10.0)
         )
     except Exception as exc:  # noqa: BLE001 (a resolver bug must not kill the search)
-        logger.warning("URL resolution failed, keeping the breadcrumb fallback: %s", exc)
-        resolved = [None] * len(targets)
+        logger.warning("cookie-less token resolution failed: %s", exc)
+        stateless = []
+    for slot, value in enumerate(stateless[: len(targets)]):
+        resolved[slot] = value
+
+    # Stage 2: what is left goes through the browser's own request context.
+    missing = [index for index, value in enumerate(resolved) if value is None]
+    if missing and time.monotonic() < deadline:
+        try:
+            via_browser = list(
+                await browser.resolve_redirects(
+                    [targets[index] for index in missing],
+                    referer=referer,
+                    timeout=timeout,
+                    budget=max(1.0, deadline - time.monotonic()),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 (a resolver bug must not kill the search)
+            logger.warning("URL resolution failed, keeping the breadcrumb fallback: %s", exc)
+            via_browser = []
+        for slot, value in zip(missing, via_browser):
+            resolved[slot] = value
     # Second stage: the engine throttles the redirect endpoint after a handful of
     # hops, but a real navigation still lands. It costs a committed navigation
     # (never a full load), so it only runs for what the first stage missed and
@@ -716,10 +745,14 @@ async def _apply_redirect_resolution(
         if final:
             result["url"] = final
             result["url_source"] = "resolved"
+        elif not str(result.get("url") or "").strip():
+            # Nothing to fall back to: say so instead of passing an empty URL
+            # dressed as a <cite> breadcrumb.
+            result["url_source"] = "unresolved"
     unresolved = [r for r in pending if r.get("url_source") != "resolved"]
     if unresolved:
         logger.warning(
-            "%d of %d %s results kept the <cite> breadcrumb URL: the redirect token did not resolve",
+            "%d of %d %s results came back without a URL: the redirect token did not resolve",
             len(unresolved),
             len(pending),
             engine or "this engine",
@@ -875,19 +908,52 @@ async def search_forage(
     site_terms = _site_terms(query)
     off_site: Dict[str, int] = {}
 
-    def _ingest(batch: List[Dict[str, Any]], engine_name: str) -> None:
+    async def _ingest(batch: List[Dict[str, Any]], engine_name: str) -> None:
+        # Exact URLs FIRST: the ``site:`` filter below cannot judge a result whose
+        # URL the engine hid behind a redirect token. Judging it as off-site threw
+        # away the entire SERP once the layout stopped exposing URLs in the DOM
+        # (Google moved the breadcrumb to the site name, 12/2026).
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        with_token = set()
+        for result in batch:
+            referer = result.get("resolve_referer")
+            if result.get("resolve") and referer:
+                groups.setdefault(str(referer), []).append(result)
+                with_token.add(id(result))
+        for referer, items in groups.items():
+            left = await _apply_redirect_resolution(
+                config, browser, items, referer, engine_name
+            )
+            if left:
+                unresolved[engine_name] = unresolved.get(engine_name, 0) + left
+
         if site_terms:
-            kept = [r for r in batch if _site_matches(str(r.get("url", "")), site_terms)]
-            if len(kept) != len(batch):
-                off_site[engine_name] = off_site.get(engine_name, 0) + len(batch) - len(kept)
+            known = [r for r in batch if str(r.get("url") or "").strip()]
+            kept = [r for r in known if _site_matches(str(r.get("url", "")), site_terms)]
+            unknown = [r for r in batch if not str(r.get("url") or "").strip()]
+            dropped = len(known) - len(kept)
+            if dropped:
+                off_site[engine_name] = off_site.get(engine_name, 0) + dropped
                 logger.info(
                     "site: filter dropped %d of %d results from %s (query=%r)",
-                    len(batch) - len(kept), len(batch), engine_name, query,
+                    dropped, len(known), engine_name, query,
                 )
-            batch = kept
+            if unknown:
+                # A result with no URL is NOT off-site: the engine may well have
+                # honored the operator and only hidden the link. Reported as
+                # url_fallback and kept. Results that carried a token were
+                # already counted by the resolver, so only the tokenless ones
+                # are added here.
+                tokenless = [r for r in unknown if id(r) not in with_token]
+                if tokenless:
+                    unresolved[engine_name] = unresolved.get(engine_name, 0) + len(tokenless)
+            keep = {id(r) for r in kept} | {id(r) for r in unknown}
+            batch = [r for r in batch if id(r) in keep]
         for r in batch:
             key = _dedupe_key(r)
-            if not key[0] or key in seen_keys:
+            if not key[0] and not key[1]:
+                continue
+            if key in seen_keys:
                 continue
             seen_keys.add(key)
             r["_engine"] = engine_name
@@ -905,7 +971,7 @@ async def search_forage(
         lang,
     )
     statuses[first] = st
-    _ingest(st.get("results", []), first)
+    await _ingest(st.get("results", []), first)
 
     # 2. Extra engines only when needed (the first one failed or did not reach
     # the limit), one at a time and stopping as soon as the limit is met.
@@ -926,25 +992,14 @@ async def search_forage(
             retries=0,
         )
         statuses[name] = st_rest
-        _ingest(st_rest.get("results", []), name)
+        await _ingest(st_rest.get("results", []), name)
 
     collected = collected[:limit]
     for idx, r in enumerate(collected):
         r["position"] = idx + 1
 
-    # Exact URLs last, and only for the results that are actually returned: a
-    # redirect token costs a request, so spending it on a result that the limit
-    # or the de-duplication would drop is waste.
-    groups: Dict[str, List[Dict[str, Any]]] = {}
-    for result in collected:
-        referer = result.get("resolve_referer")
-        if result.get("resolve") and referer:
-            groups.setdefault(str(referer), []).append(result)
-    for referer, items in groups.items():
-        engine_name = str(items[0].get("_engine") or "")
-        left = await _apply_redirect_resolution(config, browser, items, referer, engine_name)
-        if left:
-            unresolved[engine_name] = unresolved.get(engine_name, 0) + left
+    # Redirect tokens were already spent per engine batch, inside _ingest, before
+    # the ``site:`` filter judged the hosts. Nothing left to resolve here.
 
     # Per-engine status summary (public, diagnostic).
     engines_public = {

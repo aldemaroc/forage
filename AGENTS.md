@@ -269,18 +269,21 @@ override.
   joined back with `/`, and a segment truncated with `\u2026` is dropped.
 - **Google's redirect token is encrypted, not encoded.** base64-decoding
   `/goto?url=CAES...` yields ciphertext; the only way through is to follow it.
-  Three things are not optional: the request goes through the search browser's
-  own request context (the cookies from the render are what make the token
-  valid), the `Referer` is the SERP URL (without it the chained token answers
-  400), and the requests are serial (in parallel they come back without a
-  destination).
-- **Google rations redirect resolves.** Past a handful of hops the answer is a
-  consent page whose meta refresh announces a delay (4s, then 8s, then 18s)
-  before the next token is valid; following it earlier returns 400. So the
-  resolver honors the announced delay while the budget lasts, then gives up and
-  keeps the breadcrumb URL, and the engine reports `url_fallback`. Resolving
-  only the results that are actually returned keeps the count low enough to
-  stay inside the ration.
+  Priority order (measured 19/12/2026): a **cookieless** HTTP request first,
+  sequentially and ~0.6 s apart, forced over IPv6 when the container has a
+  route (4/10 resolved against 1/10 over IPv4 on the same SERP), then the
+  search browser's own request context, then a real navigation of the token.
+  Parallel requests and a `Referer` header both resolve fewer, not more.
+- **Google rations redirect resolves, and no retry recovers the rest.** A warm
+  address resolves ~4-6 of the 10 tokens per SERP; the others answer 200 with a
+  loading page (spinner, no `Location`, no meta refresh, no destination) and
+  four spaced retry rounds add zero. Recent layouts also moved the forum
+  metadata into the `<cite>`, so the breadcrumb fallback yields nothing for
+  them and there is no URL to be found anywhere in the DOM (`ping` carries the
+  token too). Consequence to keep in mind: a `site:` search can return fewer
+  URLs than results, so the `site:` filter runs **after** resolution and a
+  result with no URL is kept as `url_source: unresolved` and counted in
+  `url_fallback`, never as off-site.
 - **Xvfb leaves `/tmp/.X<n>-lock` behind when it dies** (container restart).
   The next start fails with "Server is already active for display n"; a stale
   lock (no Xvfb process behind it) has to be removed first. `app/display.py`

@@ -264,8 +264,100 @@ class DedupeKeyTest(unittest.TestCase):
         b = {"url": "https://github.com", "url_source": "cite", "title": "Issue 2"}
         self.assertNotEqual(_dedupe_key(a), _dedupe_key(b))
 
-    def test_empty_url_has_no_key(self):
-        self.assertEqual(_dedupe_key({"url": "", "title": "x"}), ("", ""))
+    def test_url_less_results_are_keyed_by_title(self):
+        # A result whose URL the engine hid behind a token that did not resolve
+        # has only the title as identity. Keying them all as ("", "") collapsed
+        # every such result into the first one (the whole SERP vanished behind a
+        # single entry), so the title has to carry the key.
+        a = _dedupe_key({"url": "", "title": "Vibe API key : r/MistralAI"})
+        b = _dedupe_key({"url": "", "title": "How much usage does the Student plan offer?"})
+        self.assertEqual(a, ("", "vibe api key : r/mistralai"))
+        self.assertNotEqual(a, b)
+        # Same title twice is still a duplicate.
+        self.assertEqual(a, _dedupe_key({"url": "", "title": "Vibe API key : r/MistralAI"}))
+
+    def test_result_without_url_and_title_has_no_key(self):
+        self.assertEqual(_dedupe_key({"url": "", "title": ""}), ("", ""))
+
+
+class SiteOperatorIngestTest(unittest.IsolatedAsyncioTestCase):
+    """A `site:` query must not throw away what the engine actually found.
+
+    Regression for 19/12/2026: Google stopped exposing the result URL in the DOM
+    (the ``<cite>`` became the Reddit metadata, the link is a ``/goto`` token).
+    The filter ran before the token was spent, judged every result as off-site
+    and returned an empty SERP for a query whose SERP was correct.
+    """
+
+    def _html(self, count: int) -> str:
+        blocks = "".join(
+            f'<div class="MjjYud"><a href="/goto?url=CAES{i}">'
+            f'<h3>Post {i} : r/MistralAI</h3></a>'
+            f'<cite>Mais de {i} comentários · há 1 mês</cite>'
+            f'<div class="VwiC3b">snippet {i}</div></div>'
+            for i in range(count)
+        )
+        padding = "<p>" + ("x" * 3000) + "</p>"
+        return (
+            "<html><head><title>site:reddit.com x - Pesquisa Google</title></head>"
+            f"<body>{blocks}{padding}</body></html>"
+        )
+
+    async def test_url_less_results_survive_the_site_filter(self):
+        from unittest.mock import patch
+
+        from app.serp import search_forage
+
+        html = self._html(4)
+
+        class _Search:
+            default_lang = "pt-BR"
+            engines = ["google"]
+            serp_timeout = 5
+            resolve_urls = True
+
+        class _BrowserSearch:
+            retries = 0
+            retry_backoff = 0.0
+
+        class _BrowserCfg:
+            search = _BrowserSearch()
+
+        class _Config:
+            search = _Search()
+            browser = _BrowserCfg()
+
+        class _Browser:
+            mode = "local"
+
+            async def render(self, *args, **kwargs):
+                return html
+
+            async def resolve_redirects(self, urls, **kwargs):
+                return [None] * len(urls)
+
+            async def resolve_by_navigation(self, token, **kwargs):
+                return None
+
+        async def _no_stateless(tokens, **kwargs):
+            return [None] * len(tokens)
+
+        with patch("app.serp.resolve_tokens_stateless", _no_stateless):
+            out = await search_forage(
+                _Config(),  # type: ignore[arg-type]
+                _Browser(),
+                lambda name: [None],  # type: ignore[list-item]
+                "site:reddit.com mistral",
+                10,
+                "pt-BR",
+            )
+        data = out["data"]
+        self.assertEqual(len(data["web"]), 4, "the whole SERP was dropped")
+        self.assertTrue(all(r["url"] == "" for r in data["web"]))
+        self.assertTrue(all(r["url_source"] == "unresolved" for r in data["web"]))
+        # No URL is not off-site: it is an unknown URL.
+        self.assertNotIn("off_site", data["engines"]["google"])
+        self.assertEqual(data["engines"]["google"]["url_fallback"], 4)
 
 
 class ResolveSwitchTest(unittest.IsolatedAsyncioTestCase):

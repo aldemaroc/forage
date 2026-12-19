@@ -75,8 +75,10 @@ With `provider: forage`, each result also carries `url_source`:
   DuckDuckGo, Yahoo).
 - `resolved`: the engine's redirect token was followed over HTTP (Google).
 - `cite`: only the visible breadcrumb was available. That URL is real but
-  may miss a truncated tail; the engine entry then carries
-  `url_fallback: <count>`.
+  may miss a truncated tail.
+- `unresolved`: neither the token nor a breadcrumb produced a URL. The result
+  is still returned (title and description only, empty `url`) so the ranking is
+  not lost; it counts in `url_fallback`.
 
 With `provider: searxng`, `data` is `{"web": [...]}` without per-engine
 status. When every engine fails, the response is

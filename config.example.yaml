@@ -55,13 +55,15 @@ search:
   serp_timeout: 20         # seconds per SERP render (provider=forage)
   # provider=forage: recover the exact result URL. Google puts an encrypted
   # token in the anchor (/goto?url=) instead of the URL, so each pending result
-  # costs one small HTTP request through the search browser's request context
-  # (same cookies, never a page render). Results that cannot be resolved keep
-  # the URL rebuilt from the visible <cite> breadcrumb, and the engine summary
-  # reports url_fallback. false = no extra request, breadcrumb only.
+  # costs one small request: cookieless first (engines ration the endpoint per
+  # session; IPv6 when available), then through the search browser's request
+  # context, then by navigating the token. Results left without a URL come back
+  # as url_source "unresolved" (or with the <cite> breadcrumb when there is one)
+  # and the engine summary reports url_fallback. A site: operator keeps them.
+  # false = no extra request, breadcrumb only.
   resolve_urls: true
   resolve_timeout: 8       # seconds per redirect resolution request
-  resolve_budget: 15       # seconds for the whole resolution pass (then breadcrumb)
+  resolve_budget: 15       # seconds for the whole resolution pass (then give up)
 
 # --- Extract ------------------------------------------------
 extract:

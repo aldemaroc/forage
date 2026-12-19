@@ -5,6 +5,41 @@ Notable changes per release. The format follows
 [semantic versioning](https://semver.org/): releases before 1.0.0 were the
 testing phase, and their history lives in the commit log.
 
+## [1.4.3] - 2026-12-19
+
+### Fixed
+
+- **`site:` queries lost the whole SERP when the engine hid the result URLs.**
+  Google stopped printing the destination in the DOM: the `<cite>` inside a
+  result block now carries the forum metadata ("Mais de 30 comentários · há 1
+  mês") instead of the URL, the anchor is a `/goto?url=<token>`, and the token is
+  the only path to the destination. The `site:` filter ran before that token was
+  spent, so every result was judged as off-site and dropped: a query whose SERP
+  was correct came back with an empty `web` list and `off_site: 10`, and the
+  caller was served the next engine's generic results instead. Results are now
+  resolved before their host is judged, and a result left without a URL is kept
+  and reported as `url_fallback`, never counted as off-site.
+- **Results with no URL collapsed into a single one.** The dedupe key for an
+  empty URL was `("", "")`, so the first result survived and every other
+  URL-less result was silently dropped; the title now carries the key when there
+  is no URL.
+- **`url_source` now says `unresolved`** when neither the token nor the
+  breadcrumb produced a URL, instead of presenting an empty URL as `cite`.
+
+### Changed
+
+- **Redirect tokens are spent without the browser session.** Google rations
+  `/goto` per session, and a request that carries no session cookies resolves
+  more of them, so the resolver tries that cookieless path first (paced, one at
+  a time, over IPv6 when the container has a route: 4/10 resolved against 1/10
+  over IPv4 on the same SERP), and keeps the browser request context and a real
+  navigation as fallbacks. The engine still caps the endpoint at roughly 4-6
+  results per SERP once an address is warm and no retry recovers the rest, so a
+  `site:` search can legitimately return fewer URLs than results; the engine
+  summary reports the difference as `url_fallback`. Cost: an operator query can
+  take up to the resolution budget (~20 s the first time, cached for 300 s
+  after).
+
 ## [1.4.2] - 2026-12-11
 
 ### Fixed

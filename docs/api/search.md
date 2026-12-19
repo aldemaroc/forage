@@ -56,16 +56,25 @@ them in this order of cost, cheapest first:
    `/l/?uddg=`, Yahoo `/RU=`).
 2. **Redirect resolution** (one small HTTP request per result): the anchor
    carries an opaque token only the engine can decode (Google `/goto?url=`).
-   The token is followed through the search browser's own request context,
-   serially, honoring the delay the engine announces, capped by
-   `search.resolve_budget`. Only results actually returned cost a request.
-3. **Breadcrumb rebuild** (always available, lossy): the visible `<cite>`
-   prints the URL segmented by a separator; segments are joined back into a
-   path, and a segment truncated by the engine is dropped.
+   The token is first spent from a cookieless HTTP request (engines ration the
+   endpoint per session, and a request without the session cookies resolves
+   more; IPv6 is used when the container has a route, which measured four times
+   better than IPv4 on the same SERP), sequentially and paced, then through the
+   search browser's own request context, and finally by navigating the token.
+   The whole pass is capped by `search.resolve_budget`, so a slow engine can
+   never stall a search.
+3. **Breadcrumb rebuild** (lossy): the visible `<cite>` prints the URL
+   segmented by a separator; segments are joined back into a path, and a
+   segment truncated by the engine is dropped. Recent Google layouts put the
+   site metadata in that `<cite>` instead of the URL, so it yields nothing for
+   them.
 
-Each result reports `url_source` (`href`, `resolved` or `cite`, above), and
-an engine that had to keep breadcrumb URLs reports `url_fallback: <count>`.
-No result is returned as a bare domain because of a breadcrumb.
+Each result reports `url_source` (`href`, `resolved`, `cite` or `unresolved`,
+above), and an engine that has results without an exact URL reports
+`url_fallback: <count>`. A `site:` filter is applied **after** resolution:
+result URLs are judged only once every source above has been tried, and a
+result that ends with no URL at all is kept and counted as `url_fallback`, never
+as off-site. No result is returned as a bare domain because of a breadcrumb.
 
 ## The SearXNG provider
 
