@@ -5,6 +5,27 @@ Notable changes per release. The format follows
 [semantic versioning](https://semver.org/): releases before 1.0.0 were the
 testing phase, and their history lives in the commit log.
 
+## [1.4.4] - 2026-12-23
+
+### Security
+
+- **Cloud metadata guard bypass through IPv4-mapped IPv6 addresses.**
+  `_ip_reason()` compared `str(ip)` with the metadata IP set without unwrapping
+  an IPv4-mapped IPv6 address (`ip.ipv4_mapped`). On deployments with
+  `extract.allow_private_targets: true`, a caller could reach the cloud metadata
+  endpoints with `http://[::ffff:169.254.169.254]/latest/meta-data/`, the
+  hex form `http://[::ffff:a9fe:a9fe]/`, the fully-expanded form
+  (`0:0:0:0:0:ffff:169.254.169.254`), the mapped form of the Alibaba address
+  `100.100.100.200`, or a DNS name that resolved to a mapped address, and the
+  request was allowed through. The default configuration
+  (`allow_private_targets: false`) was unaffected: the generic link-local,
+  private and non-global checks still refused these addresses. Mapped addresses
+  are now unwrapped to their embedded IPv4 address before the metadata and
+  policy checks run, on both the literal-IP and DNS-answer paths. Reported by
+  Ugur Celik ([ucsurf](https://github.com/ucsurf), <https://uc.surf>); regression
+  tests cover the literal, hex, expanded, Alibaba, DNS-answer and
+  still-allowed private forms.
+
 ## [1.4.3] - 2026-12-19
 
 ### Fixed

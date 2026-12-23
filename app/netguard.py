@@ -43,6 +43,12 @@ class TargetBlocked(Exception):
 
 
 def _ip_reason(ip: Any, allow_private: bool) -> Optional[str]:
+    # An IPv4-mapped IPv6 address (e.g. ::ffff:169.254.169.254) carries the
+    # embedded IPv4 in ipv4_mapped. Without unwrapping it, str(ip) is the mixed
+    # IPv6 form and never matches the IPv4 metadata set, so an
+    # allow_private=True deployment would let a mapped metadata address through.
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     if str(ip) in _METADATA_IPS:
         return "cloud metadata endpoint"
     if allow_private:
