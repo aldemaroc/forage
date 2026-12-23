@@ -444,11 +444,12 @@ async def _extract_document(
     }
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            await ensure_allowed(url, allow_private=config.extract.allow_private_targets)
+            await ensure_allowed(url, allow_private=config.extract.allow_private_targets, fake_ip_ranges=config.extract.fake_ip_ranges)
             resp = await get_following_redirects(
                 client,
                 url,
                 allow_private=config.extract.allow_private_targets,
+                fake_ip_ranges=config.extract.fake_ip_ranges,
                 headers=headers,
                 max_bytes=config.extract.max_download_bytes,
             )
@@ -526,7 +527,7 @@ async def fetch_static(
     budget = float(timeout) if timeout is not None else float(config.extract.timeout)
     deadline = time.monotonic() + budget
     async with httpx.AsyncClient(timeout=budget) as client:
-        await ensure_allowed(url, allow_private=config.extract.allow_private_targets)
+        await ensure_allowed(url, allow_private=config.extract.allow_private_targets, fake_ip_ranges=config.extract.fake_ip_ranges)
         robots_error = await _check_robots(client, config, url)
         if robots_error:
             return None, 0, url, ""  # caller treats 0 as blocked-by-robots
@@ -536,6 +537,7 @@ async def fetch_static(
                     client,
                     url,
                     allow_private=config.extract.allow_private_targets,
+                    fake_ip_ranges=config.extract.fake_ip_ranges,
                     headers=headers,
                     max_bytes=config.extract.max_download_bytes,
                 )
@@ -696,7 +698,7 @@ async def extract_url(
 
     # Outbound target policy: refuse private/internal targets before any fetch
     # (the static and browser paths re-check each redirect hop themselves).
-    await ensure_allowed(url, allow_private=config.extract.allow_private_targets)
+    await ensure_allowed(url, allow_private=config.extract.allow_private_targets, fake_ip_ranges=config.extract.fake_ip_ranges)
 
     # robots.txt gate for every path (document, static and browser alike);
     # fetch_static re-checks from its cache, which is cheap. Off by default.

@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlsplit
 from . import metrics, proctree
 from .netguard import ensure_allowed
 from collections import deque
-from typing import Any, Deque, Dict, List, Optional, Tuple, Union
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -413,9 +413,13 @@ class BrowserPool:
     """
 
     def __init__(self, browser_config: Any, user_agent: Optional[str] = None,
-                 allow_private_targets: bool = False) -> None:
+                 allow_private_targets: bool = False,
+                 fake_ip_ranges: Optional[Sequence[str]] = None) -> None:
         self.engine = browser_config.engine
         self.allow_private_targets = allow_private_targets
+        # Trusted local-proxy fake-ip CIDRs (extract.fake_ip_ranges), threaded
+        # into every ensure_allowed call alongside allow_private_targets.
+        self.fake_ip_ranges: Sequence[str] = tuple(fake_ip_ranges or ())
         self.cdp_url = getattr(browser_config, "cdp_url", "")  # engine=obscura / chrome-local
         self.min_idle = browser_config.min_idle
         self.max_instances = browser_config.max_instances
@@ -664,7 +668,7 @@ class BrowserPool:
         """Render a URL, recording the outcome for ``/metrics``."""
         # Checked here so every engine is covered; each path re-checks the URL
         # the navigation actually landed on after the redirects.
-        await ensure_allowed(url, allow_private=self.allow_private_targets)
+        await ensure_allowed(url, allow_private=self.allow_private_targets, fake_ip_ranges=self.fake_ip_ranges)
         started = time.monotonic()
         try:
             html = await self._render(
@@ -728,7 +732,7 @@ class BrowserPool:
             )
             # The server picks where the navigation lands (redirects included),
             # so the URL page.url reports is the one that matters.
-            await ensure_allowed(page.url, allow_private=self.allow_private_targets)
+            await ensure_allowed(page.url, allow_private=self.allow_private_targets, fake_ip_ranges=self.fake_ip_ranges)
             if wait_for:
                 await page.wait_for_selector(wait_for, timeout=timeout * 1000)
             else:
@@ -807,7 +811,7 @@ class BrowserPool:
                 wait_until="domcontentloaded",
                 timeout=timeout * 1000,
             )
-            await ensure_allowed(page.url, allow_private=self.allow_private_targets)
+            await ensure_allowed(page.url, allow_private=self.allow_private_targets, fake_ip_ranges=self.fake_ip_ranges)
             if self.engine == "chrome-local":
                 # The Google SERP sometimes resolves its challenge a moment
                 # after domcontentloaded. A fixed 3s settle wait beats
@@ -1185,7 +1189,7 @@ class BrowserPool:
             )
             landed = result.get("final_url")
             if isinstance(landed, str) and landed.startswith(("http://", "https://")):
-                await ensure_allowed(landed, allow_private=self.allow_private_targets)
+                await ensure_allowed(landed, allow_private=self.allow_private_targets, fake_ip_ranges=self.fake_ip_ranges)
             if readability and result.get("article"):
                 return result["article"]
             if resp is None or not resp.body:
@@ -1361,7 +1365,7 @@ class BrowserPool:
                 solver=True,
             )
             if isinstance(landed.get("url"), str) and landed["url"].startswith(("http://", "https://")):
-                await ensure_allowed(landed["url"], allow_private=self.allow_private_targets)
+                await ensure_allowed(landed["url"], allow_private=self.allow_private_targets, fake_ip_ranges=self.fake_ip_ranges)
             if resp is None or not resp.body:
                 raise RuntimeError(f"Empty response for {url}")
             return resp.body.decode("utf-8", errors="ignore")

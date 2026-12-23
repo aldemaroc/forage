@@ -9,15 +9,25 @@ every redirect hop and on the URL the browser ends up at.
 
 ``extract.allow_private_targets: true`` lifts the check for private ranges.
 Cloud metadata endpoints stay blocked either way.
+
+``extract.fake_ip_ranges`` declares the synthetic DNS blocks a local
+transparent proxy answers with (Mihomo/Clash/Surge/sing-box fake-ip, e.g.
+``198.18.0.0/15``). Names that resolve to one of those sentinel addresses are
+allowed through without broadly enabling private targets; the proxy itself
+resolves and dials the real public host. The declaration is an explicit trust
+grant, so ranges overlapping loopback, link-local, metadata, real LAN/CGNAT or
+a catch-all are refused at compile time and the always-blocked floor is never
+exempted.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import logging
 import socket
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from urllib.parse import urljoin, urlsplit
 
 logger = logging.getLogger(__name__)
@@ -42,7 +52,69 @@ class TargetBlocked(Exception):
     """The outbound target was refused by policy."""
 
 
-def _ip_reason(ip: Any, allow_private: bool) -> Optional[str]:
+# Address classes an ``extract.fake_ip_ranges`` declaration can never excuse.
+# A local proxy owns none of them, and a declaration is trusted for whatever it
+# names, so an entry overlapping one of these (including a catch-all such as
+# 0.0.0.0/0, which overlaps the listed LAN nets) would make real internal hosts
+# dialable. Such entries are dropped with a warning instead. Mirrors the floor
+# used by the Hermes Agent ``security.fake_ip_ranges`` implementation.
+_FAKE_IP_UNDECLARABLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/32", "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+    "169.254.0.0/16", "100.64.0.0/10",  # link-local (covers IMDS) + CGNAT (covers Alibaba)
+    "::/128", "::1/128", "fc00::/7", "fe80::/10",  # unspecified, loopback, ULA (covers fd00:ec2::254), link-local
+))
+
+
+@functools.lru_cache(maxsize=16)
+def _compile_fake_networks(key: tuple[str, ...]) -> tuple[Any, ...]:
+    """Parse declared fake-ip CIDRs once, dropping invalid/over-broad entries.
+
+    Cached on the sorted tuple of raw strings, so a static process config is
+    compiled a single time and parse warnings are not re-logged per request.
+    """
+    networks = []
+    for entry in key:
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            logger.warning("Ignoring unparseable extract.fake_ip_ranges entry: %r", entry)
+            continue
+        clash = next(
+            (
+                r
+                for r in _FAKE_IP_UNDECLARABLE_NETWORKS
+                if r.version == net.version and net.overlaps(r)
+            ),
+            None,
+        )
+        if clash is not None:
+            logger.warning(
+                "Ignoring extract.fake_ip_ranges entry %r: it overlaps %s, which stays blocked",
+                entry,
+                clash,
+            )
+            continue
+        networks.append(net)
+    return tuple(networks)
+
+
+def _fake_networks(fake_ip_ranges: Optional[Sequence[str]]) -> tuple[Any, ...]:
+    """Normalize list/tuple/str/None config into compiled fake-ip networks."""
+    if not fake_ip_ranges:
+        return ()
+    if isinstance(fake_ip_ranges, str):
+        fake_ip_ranges = (fake_ip_ranges,)
+    key = tuple(sorted({str(r).strip() for r in fake_ip_ranges if str(r).strip()}))
+    if not key:
+        return ()
+    return _compile_fake_networks(key)
+
+
+def _ip_reason(
+    ip: Any,
+    allow_private: bool,
+    fake_nets: Sequence[Any] = (),
+) -> Optional[str]:
     # An IPv4-mapped IPv6 address (e.g. ::ffff:169.254.169.254) carries the
     # embedded IPv4 in ipv4_mapped. Without unwrapping it, str(ip) is the mixed
     # IPv6 form and never matches the IPv4 metadata set, so an
@@ -61,6 +133,15 @@ def _ip_reason(ip: Any, allow_private: bool) -> Optional[str]:
         return "link-local address"
     if ip.is_unspecified:
         return "unspecified address"
+    # Explicitly declared proxy sentinel range (fake-ip DNS). The hard floors
+    # above (metadata, loopback, link-local, multicast, unspecified) already
+    # returned, and config compilation refused LAN/CGNAT/catch-all entries, so
+    # this only relaxes the broad private/reserved/global classification for
+    # the block the administrator declared (e.g. 198.18.0.0/15).
+    if fake_nets:
+        for net in fake_nets:
+            if net.version == ip.version and ip in net:
+                return None
     if ip.is_private:
         return "private address"
     if ip.is_reserved:
@@ -75,13 +156,19 @@ def _resolve(host: str) -> list[str]:
     return [str(info[4][0]) for info in infos]
 
 
-def block_reason(url: str, *, allow_private: bool) -> Optional[str]:
+def block_reason(
+    url: str,
+    *,
+    allow_private: bool,
+    fake_ip_ranges: Optional[Sequence[str]] = None,
+) -> Optional[str]:
     """Reason the target is refused, or None when it may be dialled.
 
     Every DNS answer is checked, so a name that resolves to one public and one
     private address is refused. A name that does not resolve is refused too:
     the request could not be made safely, and a proxy would resolve it instead.
     """
+    fake_nets = _fake_networks(fake_ip_ranges)
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -100,7 +187,7 @@ def block_reason(url: str, *, allow_private: bool) -> Optional[str]:
     except ValueError:
         literal = None
     if literal is not None:
-        return _ip_reason(literal, allow_private)
+        return _ip_reason(literal, allow_private, fake_nets)
 
     if not allow_private and (host == "localhost" or host.endswith(".localhost")):
         return "loopback hostname"
@@ -116,7 +203,7 @@ def block_reason(url: str, *, allow_private: bool) -> Optional[str]:
             ip = ipaddress.ip_address(raw.split("%")[0])
         except ValueError:
             return "unparseable resolved address"
-        reason = _ip_reason(ip, allow_private)
+        reason = _ip_reason(ip, allow_private, fake_nets)
         if reason:
             return reason
     return None
@@ -132,19 +219,32 @@ def _message(url: str, reason: str, allow_private: bool) -> str:
     return base + ". Set extract.allow_private_targets: true in the Forage config to allow it."
 
 
-def _check(url: str, allow_private: bool) -> None:
-    reason = block_reason(url, allow_private=allow_private)
+def _check(
+    url: str,
+    allow_private: bool,
+    fake_ip_ranges: Optional[Sequence[str]] = None,
+) -> None:
+    reason = block_reason(
+        url,
+        allow_private=allow_private,
+        fake_ip_ranges=fake_ip_ranges,
+    )
     if reason:
         raise TargetBlocked(_message(url, reason, allow_private))
 
 
-async def ensure_allowed(url: str, *, allow_private: bool) -> None:
+async def ensure_allowed(
+    url: str,
+    *,
+    allow_private: bool,
+    fake_ip_ranges: Optional[Sequence[str]] = None,
+) -> None:
     """Raise ``TargetBlocked`` when the target is refused.
 
     The DNS lookup is blocking, so it runs in a worker thread: extraction is
     async and one slow resolver would otherwise stall the whole worker.
     """
-    await asyncio.to_thread(_check, url, allow_private)
+    await asyncio.to_thread(_check, url, allow_private, fake_ip_ranges)
 
 
 class DownloadTooLarge(Exception):
@@ -174,6 +274,7 @@ async def get_following_redirects(
     url: str,
     *,
     allow_private: bool,
+    fake_ip_ranges: Optional[Sequence[str]] = None,
     headers: Optional[dict] = None,
     max_redirects: int = 10,
     max_bytes: Optional[int] = None,
@@ -186,7 +287,11 @@ async def get_following_redirects(
     """
     current = url
     for _ in range(max_redirects + 1):
-        await ensure_allowed(current, allow_private=allow_private)
+        await ensure_allowed(
+            current,
+            allow_private=allow_private,
+            fake_ip_ranges=fake_ip_ranges,
+        )
         if max_bytes is not None:
             async with client.stream("GET", current, headers=headers, follow_redirects=False) as resp:
                 if not resp.is_redirect or not resp.headers.get("location"):

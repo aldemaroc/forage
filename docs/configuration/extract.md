@@ -18,8 +18,46 @@ browser fallback) is described in [How extraction decides](../api/extraction.md)
 | `raw_content_markdown` | `true` | `true`: `raw_content` mirrors the clean markdown, which is the contract consumers that read `raw_content` first expect. `false`: `raw_content` keeps the raw HTML. |
 | `prefer_markdown` | `true` | Negotiate `Accept: text/markdown` on the static fetch. When a server serves native markdown, the body is used directly (`method: "markdown"`). Servers without negotiation ignore the header and return HTML. |
 | `allow_private_targets` | `false` | Refuse private, loopback, link-local, multicast and reserved targets, checked before every fetch, on each redirect hop, and on the URL the browser lands on. A refused URL returns `Blocked by policy: <host> is a <reason>` with no content. Cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`, `metadata.google.internal`) stay blocked even when this is `true`. |
+| `fake_ip_ranges` | `[]` | Trusted synthetic DNS CIDRs answered by a local transparent proxy (Mihomo/Clash/Surge/sing-box fake-ip), e.g. `198.18.0.0/15`. Public names resolving to these sentinel addresses are allowed without enabling `allow_private_targets`; see [Fake-IP / transparent proxy DNS](#fake-ip--transparent-proxy-dns). Metadata, loopback, link-local and real LAN/CGNAT targets stay blocked, and ranges overlapping them are ignored. |
 | `max_download_bytes` | `134217728` | Hard cap (128 MiB) on any single download, static or document. A larger body is refused, not buffered. Must be at least 1. |
 | `domain_overrides` | `{}` (built-in); a tuned set in `config.example.yaml` | Per-pattern overrides. See below. |
+
+## Fake-IP / transparent proxy DNS
+
+Networks that run a local transparent proxy (Mihomo/Clash, Clash Verge, Surge
+or sing-box with a TUN/fake-ip stack) answer DNS for public names with
+synthetic addresses from a dedicated block, usually `198.18.0.0/15`
+(RFC 2544). Without this option Forage classifies those answers as
+private/reserved and refuses them, even though it is the proxy that resolves
+and dials the real public host. The broad workaround is
+`allow_private_targets: true`, but that also opens real LAN, loopback and
+link-local targets. `fake_ip_ranges` is the narrow alternative:
+
+```yaml
+extract:
+  allow_private_targets: false
+  fake_ip_ranges:
+    - "198.18.0.0/15"
+```
+
+Trust model and limits:
+
+- List only the proxy's own fake-ip sentinel block. An entry is an explicit
+  trust grant: Forage will dial addresses inside it and rely on the proxy to
+  map them back to the real public destination. It grants no reach beyond
+  what the proxy already provides, but it does tell Forage not to treat those
+  addresses as internal.
+- The always-blocked floor is never exempted: cloud metadata
+  (`169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`,
+  `metadata.google.internal`), loopback, link-local, multicast, unspecified,
+  real RFC 1918 LAN, CGNAT (`100.64.0.0/10`) and IPv6 ULA stay blocked. A
+  configured range that overlaps any of these, or a catch-all such as
+  `0.0.0.0/0`, is dropped with a warning instead of weakening the floor.
+- The same policy applies on the static `httpx` path (including every
+  redirect hop), the robots pre-check and the browser path, including the URL
+  the browser finally lands on. Redirects and mixed DNS answers that include a
+  real internal address still fail closed.
+- The default is an empty list: no behavior change, full SSRF protection.
 
 ## Domain overrides
 

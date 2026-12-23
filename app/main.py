@@ -104,7 +104,8 @@ def _make_pools() -> Dict[str, BrowserPool]:
     if eng == "chrome-local" and not bc.cdp_url:
         bc = replace(bc, cdp_url="http://172.20.0.1:9222")
     pool = BrowserPool(bc, user_agent=config.extract.browser_user_agent,
-                       allow_private_targets=config.extract.allow_private_targets)
+                       allow_private_targets=config.extract.allow_private_targets,
+                       fake_ip_ranges=config.extract.fake_ip_ranges)
     logger.info("Extract browser pool for engine=%s", eng)
     return {eng: pool}
 

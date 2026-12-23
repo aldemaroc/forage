@@ -96,6 +96,17 @@ extract:
                           # URL comes back as "Blocked by policy: <host> is a <reason>".
                           # true: allow private targets (extracting your own LAN pages);
                           # cloud metadata endpoints stay blocked either way.
+  # fake_ip_ranges: trusted synthetic DNS ranges answered by a local
+  # transparent proxy (Mihomo/Clash/Surge/sing-box fake-ip), e.g.
+  # 198.18.0.0/15. Public names resolving to these sentinel addresses are
+  # allowed through instead of looking private; the proxy resolves and dials
+  # the real target. This is the narrow alternative to
+  # allow_private_targets: true. Metadata, loopback, link-local, multicast
+  # and real LAN/CGNAT targets stay blocked, and entries overlapping them
+  # (or a catch-all like 0.0.0.0/0) are ignored with a warning. Empty by
+  # default; uncomment to enable.
+  # fake_ip_ranges:
+  #   - "198.18.0.0/15"
   # domain_overrides: per-pattern extraction overrides. The YAML key is a
   # pattern (www-insensitive, case-insensitive):
   #   "x.com"            -> host or any subdomain
