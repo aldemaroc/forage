@@ -5,6 +5,37 @@ Notable changes per release. The format follows
 [semantic versioning](https://semver.org/): releases before 1.0.0 were the
 testing phase, and their history lives in the commit log.
 
+## [1.4.5] - 2026-12-23
+
+### Added
+
+- **Fake-IP DNS environments work without disabling SSRF protection.**
+  Local transparent proxies (Mihomo/Clash, Surge, sing-box with a TUN/fake-ip
+  stack) answer DNS for public names with synthetic addresses such as
+  `198.18.0.26`; Python classifies `198.18.0.0/15` as private, so Forage
+  refused legitimate sites unless `extract.allow_private_targets` was enabled,
+  which also opens real LAN, loopback and link-local targets. New
+  `extract.fake_ip_ranges` declares the proxy sentinel CIDRs (for example
+  `198.18.0.0/15`); addresses inside them are allowed through while cloud
+  metadata, loopback, link-local, multicast, unspecified, real RFC 1918 LAN,
+  CGNAT and IPv6 ULA stay blocked. Entries overlapping that floor, and
+  catch-all ranges such as `0.0.0.0/0`, are dropped with a warning. The policy
+  applies to httpx redirect hops, the robots/static pre-check and the browser
+  path, including the final landed URL. Default is an empty list; the
+  configuration docs cover the trust model. (#25)
+
+### Fixed
+
+- **Scrapling session restarts no longer fail concurrent renders.**
+  `_restart_scrapling_session()` published the new `AsyncStealthySession` on
+  the shared pool before `start()` finished, and scrapling sets `_is_alive`
+  before its browser context exists, so concurrent renders could fetch a
+  half-started session and fail with `'NoneType' object has no attribute
+  'new_page'` or `Context manager has been closed`. The old session is now
+  detached before teardown and the replacement is published only after
+  `start()` returns; idle and budget wake-ups coalesce under the session lock
+  and reuse the fresh session instead of closing it. (#26)
+
 ## [1.4.4] - 2026-12-23
 
 ### Security
