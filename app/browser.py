@@ -848,8 +848,12 @@ class BrowserPool:
                     pass
             self._semaphore.release()
 
-    async def _restart_scrapling_session(self, reason: str = "browser death",
-                                         expected: Optional[Any] = None) -> None:
+    async def _restart_scrapling_session(
+        self,
+        reason: str = "browser death",
+        expected: Optional[Any] = None,
+        only_if_absent: bool = False,
+    ) -> None:
         """Recreate the scrapling session after its browser died.
 
         Under heavy load the StealthyFetcher's internal browser can be closed
@@ -861,33 +865,66 @@ class BrowserPool:
         death: the first one rebuilds the session, and the second finds a
         different (already fresh) session in place and leaves it alone instead
         of killing it under the first one's feet.
+
+        ``only_if_absent`` marks the idle-reopen path, which observed the slot
+        as ``None``. A concurrent wake-up may have rebuilt the session while we
+        waited on the lock; re-check under the lock and, when a live session is
+        already in place, return without tearing it down. Force recycles
+        (budget/deferred/timeout) leave this False because they deliberately
+        replace a live-but-wedged session.
+
+        The old session is detached (slot set to ``None``) before any close
+        await, and the new one is built and started in a local variable,
+        published to ``self._scrapling_session`` only after ``start()`` returns.
+        scrapling sets ``_is_alive`` before its context exists, so publishing
+        early lets a concurrent, lock-free render fetch a half-started session
+        and fail with ``'NoneType' object has no attribute 'new_page'``.
         """
         async with self._session_lock:
-            if expected is not None and self._scrapling_session is not expected:
+            current = self._scrapling_session
+
+            if (
+                expected is not None
+                and current is not expected
+                and current is not None
+            ):
                 logger.info(
                     "Scrapling session already replaced by another render (%s)", reason
                 )
                 return
-            if self._scrapling_session is not None:
-                sessions = await asyncio.to_thread(
-                    proctree.tree_sessions, self._scrapling_sessions
+
+            if only_if_absent and current is not None and _session_is_alive(current):
+                logger.info(
+                    "Scrapling session already reopened by another render (%s)", reason
                 )
+                return
+
+            # Detach before the first await: the slot stays None while we close
+            # the old tree and launch the new browser, so concurrent renders see
+            # an empty slot and queue on this lock instead of fetching a session
+            # that is closing or still half-started.
+            old = current
+            old_sessions = list(self._scrapling_sessions)
+            self._scrapling_session = None
+            self._scrapling_sessions = []
+
+            if old is not None:
+                tree = await asyncio.to_thread(proctree.tree_sessions, old_sessions)
                 try:
-                    await self._scrapling_session.close()
+                    await old.close()
                 except Exception:  # noqa: BLE001
                     pass
-                self._scrapling_session = None
                 await asyncio.to_thread(
                     proctree.kill_sessions,
-                    sessions,
-                    self._scrapling_sessions,
+                    tree,
+                    old_sessions,
                     "scrapling recycle",
                 )
-                self._scrapling_sessions = []
+
             from scrapling.fetchers import AsyncStealthySession
 
             launch_started = time.monotonic()
-            self._scrapling_session = AsyncStealthySession(
+            session = AsyncStealthySession(
                 headless=self.headless,
                 network_idle=False,
                 timeout=self.launch_timeout * 1000,
@@ -897,17 +934,21 @@ class BrowserPool:
                 init_script=_stealth_guards_arg(),
                 extra_headers=client_hint_headers(self.user_agent),
             )
+            sessions: list[int] = []
             try:
-                session = self._scrapling_session
-                if session is None:
-                    raise RuntimeError("scrapling session was not created")
-                sessions: list[int] = []
                 async with proctree.capture() as sessions:
                     await session.start()
             except BaseException:
-                metrics.observe_launch("scrapling", "error", time.monotonic() - launch_started)
+                metrics.observe_launch(
+                    "scrapling", "error", time.monotonic() - launch_started
+                )
                 proctree.kill_trees(sessions, reason="failed start")
+                # The slot was detached before launch and is republished only on
+                # success, so a failed start never leaves a half-built object.
+                self._scrapling_session = None
                 raise
+
+            self._scrapling_session = session
             self._scrapling_sessions = sessions
             metrics.observe_launch("scrapling", "ok", time.monotonic() - launch_started)
             metrics.set_session_open("scrapling", True)
@@ -1125,9 +1166,15 @@ class BrowserPool:
                     f"{int(time.monotonic() - self._scrapling_started)}s)"
                 )
             if self._scrapling_session is None:
-                # Only reachable when the idle watchdog closed the session, so
-                # rebuild it instead of failing the first request after a nap.
-                await self._restart_scrapling_session("reopen after idle")
+                # Only reachable when the idle watchdog closed the session (or a
+                # recycle detached it), so rebuild instead of failing the first
+                # request after a nap. only_if_absent makes concurrent wake-ups
+                # serialize on _session_lock: the first rebuilds, the rest find
+                # the fresh session and reuse it instead of closing it and
+                # starting another browser.
+                await self._restart_scrapling_session(
+                    "reopen after idle", only_if_absent=True
+                )
             resp = await self._scrapling_call(
                 self._scrapling_session,
                 url,
